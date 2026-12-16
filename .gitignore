@@ -9,4 +9,3 @@ node_modules/
 dist/
 *.tsbuildinfo
 *.log
-/PulseBridge-Docs/
