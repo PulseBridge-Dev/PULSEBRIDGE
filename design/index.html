@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>PulseBridge · Checkout</title><link rel="stylesheet" href="style.css"><script src="app.js" defer></script></head>
+<body>
+<aside class="rail">
+ <div class="brand"><span class="mark" aria-hidden="true"><i></i><i></i><i></i></span>PulseBridge</div>
+ <div class="workspace"><span class="workspace-icon">C</span><div><strong>Checkout</strong><small>Commerce workspace</small></div></div>
+ <p class="navlabel">WORKSPACE</p>
+ <nav aria-label="Workspace">
+  <button data-page="overview"><i>◫</i>Overview</button>
+  <button data-page="events"><i>≋</i>Event explorer</button>
+  <button data-page="incidents"><i>◇</i>Incidents<span class="count" id="nav-count">2</span></button>
+  <button data-page="destinations"><i>⇥</i>Destinations</button>
+ </nav>
+ <div class="rail-bottom"><div class="environment"><span class="dot"></span> Demo environment</div><div class="profile"><span class="avatar">RK</span><div><strong>Rudranil Kesh</strong><small>Workspace operator</small></div></div></div>
+</aside>
+<div class="shell">
+ <header class="top"><span>Checkout <span class="slash">/</span> <strong id="crumb">Overview</strong></span><span class="sandbox"><span></span> Simulated data</span></header>
+ <main id="main"></main>
+</div>
+<dialog id="replay" aria-labelledby="dialog-title"><div id="dialog-body"></div></dialog>
+<div id="toast" role="status" aria-live="polite"></div>
+</body></html>
