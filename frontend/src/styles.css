@@ -638,3 +638,41 @@ summary {
     font-size: 16px;
   }
 }
+
+.event-options {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(195px, 100%), 1fr));
+  gap: 10px;
+  margin-bottom: 20px;
+}
+.event-options button {
+  display: grid;
+  gap: 4px;
+  text-align: left;
+  padding: 14px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.event-options button:hover {
+  background: var(--surface-hover);
+}
+.event-options button[aria-pressed='true'] {
+  background: var(--accent-wash);
+  border-color: var(--accent);
+}
+.event-options code {
+  color: var(--muted);
+}
+.event-options span {
+  font-size: 13px;
+}
+.operation {
+  margin-top: 16px;
+  overflow-wrap: anywhere;
+}
+.event-heading p {
+  overflow-wrap: anywhere;
+}

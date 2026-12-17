@@ -65,6 +65,8 @@ Both health checks should return status `ok`. The backend publishes [interactive
 
 PulseBridge generates a fresh `X-Request-ID` for each request handled by FastAPI. Successful health checks still return `{"status":"ok"}`. API errors include the same request ID in the response header and JSON body. Share that ID when reporting an error.
 
+When migrating from the earlier main branch, read uppercase codes from `error.code` instead of the top-level lowercase `code`. A valid inbound `X-Request-ID` (1–128 ASCII letters, digits, dots, underscores or hyphens) is returned separately as `X-Correlation-ID`. The response `X-Request-ID` always belongs to the server.
+
 ```powershell
 curl.exe -i http://127.0.0.1:8000/healthz
 curl.exe -i http://127.0.0.1:8000/missing
@@ -82,12 +84,14 @@ From the repository root, install the test dependency and run the backend suite.
 
 ```powershell
 backend/.venv/Scripts/python.exe -m pip install -r backend/requirements-dev.txt
-backend/.venv/Scripts/python.exe -m unittest discover -s backend/tests -v
+backend/.venv/Scripts/python.exe -m pytest backend/tests -v
 ```
 
 ## Try the sample event explorer
 
 Open [Events](http://127.0.0.1:5173/#events), then inspect **Orders API**, **Team Chat**, and **CRM** for `payment.confirmed`. Orders and Team Chat accepted the event. CRM shows HTTP 429 followed by a timeout, so its final outcome is unknown.
+
+Choose an event to compare the shared sample with three typed fixtures. The additional records show operation keys, configuration versions and retry evidence. Inspect the draft API examples at [GET /v1/draft/examples](http://127.0.0.1:8000/v1/draft/examples).
 
 The dashboard reads [a shared sample event](frontend/src/fixtures/day3-event.json). The backend suite validates that same file against the [Day 3 models](backend/event_models.py). The fixture is available without a running API. Webhook intake, database storage, event APIs, and replay execution are later milestones.
 

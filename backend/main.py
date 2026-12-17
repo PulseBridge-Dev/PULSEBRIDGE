@@ -1,4 +1,5 @@
 import logging
+import re
 from http import HTTPStatus
 from typing import Literal
 from uuid import uuid4
@@ -9,6 +10,12 @@ from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel
 from starlette.exceptions import HTTPException
 
+if __package__:
+    from . import schemas
+else:  # uvicorn main:app --app-dir backend
+    import schemas
+
+CLIENT_TRACE = re.compile(r"[A-Za-z0-9._-]{1,128}")
 REQUEST_ID_HEADER = "X-Request-ID"
 logger = logging.getLogger("pulsebridge.api")
 
@@ -21,10 +28,17 @@ def health() -> HealthResponse:
     return HealthResponse()
 
 
+def add_trace_headers(request: Request, response: Response) -> None:
+    response.headers[REQUEST_ID_HEADER] = request.state.request_id
+    client_trace = request.headers.get(REQUEST_ID_HEADER, "").strip()
+    if CLIENT_TRACE.fullmatch(client_trace):
+        response.headers["X-Correlation-ID"] = client_trace
+
+
 async def assign_request_id(request: Request, call_next):
     request.state.request_id = str(uuid4())
     response = await call_next(request)
-    response.headers[REQUEST_ID_HEADER] = request.state.request_id
+    add_trace_headers(request, response)
     return response
 
 
@@ -41,7 +55,7 @@ def error_response(
         content={"error": {"code": code, "message": message, "request_id": request_id}},
         headers=headers,
     )
-    response.headers[REQUEST_ID_HEADER] = request_id
+    add_trace_headers(request, response)
     return response
 
 
@@ -65,6 +79,14 @@ async def handle_unexpected_error(request: Request, _exc: Exception) -> JSONResp
     return error_response(request, 500, "INTERNAL_SERVER_ERROR", "An unexpected error occurred.")
 
 
+def draft_examples() -> schemas.DraftExamplesResponse:
+    return schemas.DraftExamplesResponse(
+        event=schemas.EventSummary.model_config["json_schema_extra"]["examples"][0],
+        replay_preview=schemas.ReplayPreviewResponse.model_config["json_schema_extra"]["examples"][0],
+        replay_receipt=schemas.ReplayReceipt.model_config["json_schema_extra"]["examples"][0],
+    )
+
+
 def create_app() -> FastAPI:
     application = FastAPI(
         title="PulseBridge",
@@ -77,6 +99,9 @@ def create_app() -> FastAPI:
     )
     application.middleware("http")(assign_request_id)
     application.get("/healthz", summary="Check API health")(health)
+    application.get(
+        "/v1/draft/examples", summary="Inspect draft Day 3 schema examples", tags=["Draft schemas"]
+    )(draft_examples)
     return application
 
 
