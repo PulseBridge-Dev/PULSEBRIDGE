@@ -2,8 +2,8 @@ from fastapi.testclient import TestClient
 from pydantic import ValidationError
 import pytest
 
-from main import app
-from schemas import (
+from backend.main import app
+from backend.schemas import (
     EventSummary,
     ReplayPreviewResponse,
     ReplayReceipt,

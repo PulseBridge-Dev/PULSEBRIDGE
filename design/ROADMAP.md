@@ -4,7 +4,7 @@ The [interactive prototype](index.html) models the Checkout project from the Pul
 
 ## What the product looks like
 
-PulseBridge opens on an operations dashboard with four reliability metrics, a delivery activity chart, an incident queue and recent events. A fixed project sidebar provides access to the event explorer, incidents and destinations. Blue-violet identifies actions and selection. Mint indicates an accepted delivery. Amber flags decisions that need attention. Red marks confirmed failures. Status labels accompany every color.
+The demo opens on an operations dashboard with four reliability metrics, a delivery activity chart, an incident queue and recent events. A fixed project sidebar provides access to the event explorer, incidents and destinations. Teal identifies actions and selection by default. Mint indicates an accepted delivery. Amber flags decisions that need attention. Red marks confirmed failures. Status labels accompany every color.
 
 | Screen | Main question | Production content |
 | --- | --- | --- |
@@ -59,15 +59,7 @@ Build the production interface in React, TypeScript and Vite. Use TanStack Query
 
 ## Design system
 
-| Token | Prototype decision |
-| --- | --- |
-| Background and surface | #0C1220 and #131D2E |
-| Primary action | #B0ADFF with dark text |
-| Semantic colors | #63E2BC success, #FFCA78 review, #FF9CA7 rejection |
-| Typography | Segoe UI for interface and Consolas for identifiers |
-| Spacing | 4 px base with 8, 12, 16 and 24 px common gaps |
-| Interactions | Visible keyboard focus, native dialog with Escape, accessible status messages |
-| Responsive behavior | Navigation reflows at 820 px. Overview and detail columns stack below 620 px |
+Use the [permanent PulseBridge design guide](../design.md) for both the React app and this demo. The shared implementation lives in [theme.css](theme.css) and [theme.js](theme.js).
 
 Use a shared status vocabulary across the API and UI. **Delivered** means the destination returned a successful HTTP response. **Outcome unknown** means the request may have had an effect and evidence is missing. **Rejected** describes a confirmed refusal. **Replay queued** means the system accepted a recovery request for background processing.
 
