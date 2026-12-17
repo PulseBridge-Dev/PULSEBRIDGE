@@ -1,0 +1,61 @@
+{
+  "id": "evt_demo_104",
+  "event_type": "payment.confirmed",
+  "source": "Checkout API",
+  "received_at": "2026-12-17T10:00:00Z",
+  "deliveries": [
+    {
+      "id": "dlv_orders",
+      "destination": "Orders API",
+      "status": "delivered",
+      "attempts": [
+        {
+          "id": "att_orders_1",
+          "attempted_at": "2026-12-17T10:00:01Z",
+          "duration_ms": 92,
+          "outcome": "accepted",
+          "http_status": 204,
+          "summary": "The receiver accepted the event."
+        }
+      ]
+    },
+    {
+      "id": "dlv_chat",
+      "destination": "Team Chat",
+      "status": "delivered",
+      "attempts": [
+        {
+          "id": "att_chat_1",
+          "attempted_at": "2026-12-17T10:00:01Z",
+          "duration_ms": 141,
+          "outcome": "accepted",
+          "http_status": 200,
+          "summary": "The receiver accepted the event."
+        }
+      ]
+    },
+    {
+      "id": "dlv_crm",
+      "destination": "CRM",
+      "status": "outcome_unknown",
+      "attempts": [
+        {
+          "id": "att_crm_1",
+          "attempted_at": "2026-12-17T10:00:01Z",
+          "duration_ms": 208,
+          "outcome": "rate_limited",
+          "http_status": 429,
+          "summary": "The receiver requested a 30-second delay."
+        },
+        {
+          "id": "att_crm_2",
+          "attempted_at": "2026-12-17T10:00:36Z",
+          "duration_ms": 5000,
+          "outcome": "timeout",
+          "http_status": null,
+          "summary": "The receiver may have saved the record. Check its receipt before resending."
+        }
+      ]
+    }
+  ]
+}
