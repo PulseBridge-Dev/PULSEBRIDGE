@@ -1,5 +1,6 @@
 import { StrictMode, useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
+import { EventExplorer } from './EventExplorer'
 import './styles.css'
 
 type Page = 'overview' | 'events'
@@ -69,7 +70,7 @@ function App() {
         <div className="content">
           <h1>{overview ? 'Overview' : 'Events'}</h1>
           <p className="description">
-            {overview ? 'Check the connection between the dashboard and the local API.' : 'Received events and their delivery history will appear here.'}
+            {overview ? 'Check the connection between the dashboard and the local API.' : 'Sample data. Open a destination to inspect its delivery attempts.'}
           </p>
 
           {overview ? (
@@ -90,12 +91,7 @@ function App() {
               </div>
             </section>
           ) : (
-            <section className="card empty" aria-labelledby="events-empty">
-              <span aria-hidden="true" className="empty-icon">≋</span>
-              <h2 id="events-empty">No events yet</h2>
-              <p>Event intake and storage are the next release milestone.</p>
-              <button className="primary" onClick={() => setPage('overview')}>Back to overview</button>
-            </section>
+            <EventExplorer />
           )}
         </div>
       </main>
