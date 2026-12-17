@@ -1,12 +1,14 @@
 import logging
 import re
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from http import HTTPStatus
 from typing import Literal
 from uuid import uuid4
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Header, Request, Response
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 from starlette.exceptions import HTTPException
 
@@ -87,7 +89,103 @@ def draft_examples() -> schemas.DraftExamplesResponse:
     )
 
 
+@dataclass
+class _DeliveryState:
+    delivery_id: str
+    destination_name: str
+    status: schemas.DeliveryStatus
+    operation_key: str
+    config_version: int
+    generation: int
+
+
+@dataclass
+class _ReplayStore:
+    deliveries: dict[str, _DeliveryState]
+    idempotency: dict[tuple[str, str], tuple[str, int, schemas.ReplayReceipt]] = field(
+        default_factory=dict
+    )
+    audit_log: list[dict[str, str]] = field(default_factory=list)
+
+
+def _seed_replay_store() -> _ReplayStore:
+    return _ReplayStore(
+        deliveries={
+            "del_104_orders": _DeliveryState(
+                delivery_id="del_104_orders",
+                destination_name="Orders API",
+                status="delivered",
+                operation_key="evt_104-orders",
+                config_version=1,
+                generation=1,
+            ),
+            "del_104_chat": _DeliveryState(
+                delivery_id="del_104_chat",
+                destination_name="Team chat",
+                status="delivered",
+                operation_key="evt_104-chat",
+                config_version=2,
+                generation=1,
+            ),
+            "del_104_crm": _DeliveryState(
+                delivery_id="del_104_crm",
+                destination_name="CRM sync",
+                status="outcome_unknown",
+                operation_key="evt_104-crm",
+                config_version=3,
+                generation=2,
+            ),
+            "del_103_crm": _DeliveryState(
+                delivery_id="del_103_crm",
+                destination_name="CRM sync",
+                status="rejected",
+                operation_key="evt_103-crm",
+                config_version=3,
+                generation=1,
+            ),
+            "del_102_orders": _DeliveryState(
+                delivery_id="del_102_orders",
+                destination_name="Orders API",
+                status="delivered",
+                operation_key="evt_102-orders",
+                config_version=1,
+                generation=1,
+            ),
+        }
+    )
+
+
+def _preview_for_delivery(delivery: _DeliveryState) -> schemas.ReplayPreviewResponse:
+    if delivery.status == "rejected":
+        eligible = True
+        blockers: list[str] = []
+    elif delivery.status == "outcome_unknown":
+        eligible = False
+        blockers = ["Previous attempt timed out; verify receiver receipt before replaying."]
+    elif delivery.status == "replay_queued":
+        eligible = False
+        blockers = ["A replay is already queued for this delivery."]
+    elif delivery.status == "delivered":
+        eligible = False
+        blockers = ["Delivery was already accepted by the destination."]
+    else:
+        eligible = False
+        blockers = ["Delivery is not in a replayable state."]
+
+    return schemas.ReplayPreviewResponse(
+        delivery_id=delivery.delivery_id,
+        destination_name=delivery.destination_name,
+        eligible=eligible,
+        blockers=blockers,
+        operation_key=delivery.operation_key,
+        target_config_version=delivery.config_version,
+        generation=delivery.generation,
+    )
+
+
 def create_app() -> FastAPI:
+    store = _seed_replay_store()
+
     application = FastAPI(
         title="PulseBridge",
         version="0.1.0",
@@ -97,11 +195,100 @@ def create_app() -> FastAPI:
             Exception: handle_unexpected_error,
         },
     )
+    application.state.replay_store = store
     application.middleware("http")(assign_request_id)
     application.get("/healthz", summary="Check API health")(health)
     application.get(
         "/v1/draft/examples", summary="Inspect draft Day 3 schema examples", tags=["Draft schemas"]
     )(draft_examples)
+
+    @application.get(
+        "/v1/deliveries/{delivery_id}/preview",
+        response_model=schemas.ReplayPreviewResponse,
+        summary="Preview replay eligibility for a delivery",
+        tags=["Replay"],
+    )
+    def preview_replay(delivery_id: str) -> schemas.ReplayPreviewResponse:
+        delivery = store.deliveries.get(delivery_id)
+        if delivery is None:
+            raise HTTPException(status_code=404, detail="Delivery not found.")
+        return _preview_for_delivery(delivery)
+
+    @application.post(
+        "/v1/deliveries/{delivery_id}/replay",
+        response_model=schemas.ReplayReceipt,
+        status_code=202,
+        summary="Queue an audited replay for an eligible delivery",
+        tags=["Replay"],
+    )
+    def queue_replay(
+        delivery_id: str,
+        payload: schemas.ReplayRequest,
+        request: Request,
+        idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    ) -> schemas.ReplayReceipt:
+        delivery = store.deliveries.get(delivery_id)
+        if delivery is None:
+            raise HTTPException(status_code=404, detail="Delivery not found.")
+
+        key = (idempotency_key or "").strip()
+        if not key:
+            raise HTTPException(status_code=400, detail="Idempotency-Key header is required.")
+
+        reason = payload.reason.strip()
+        if len(reason) < 3:
+            raise HTTPException(
+                status_code=422, detail="Recovery reason must be at least 3 characters."
+            )
+
+        dedup_key = (delivery_id, key)
+        if dedup_key in store.idempotency:
+            prev_reason, prev_gen, prev_receipt = store.idempotency[dedup_key]
+            if prev_reason == reason and prev_gen == payload.expected_generation:
+                return prev_receipt
+            raise HTTPException(
+                status_code=409,
+                detail="Idempotency-Key was already used with different replay parameters.",
+            )
+
+        if delivery.status != "rejected":
+            raise HTTPException(
+                status_code=409,
+                detail="Delivery is not eligible for replay.",
+            )
+
+        if delivery.generation != payload.expected_generation:
+            raise HTTPException(
+                status_code=409,
+                detail="Delivery state changed; refresh replay preview.",
+            )
+
+        queued_at = datetime.now(timezone.utc)
+        replay_id = f"rpl_{uuid4().hex[:12]}"
+        delivery.status = "replay_queued"
+        delivery.generation += 1
+
+        receipt = schemas.ReplayReceipt(
+            replay_id=replay_id,
+            delivery_id=delivery.delivery_id,
+            status="replay_queued",
+            operation_key=delivery.operation_key,
+            reason=reason,
+            queued_at=queued_at,
+        )
+        store.idempotency[dedup_key] = (reason, payload.expected_generation, receipt)
+        store.audit_log.append(
+            {
+                "replay_id": replay_id,
+                "delivery_id": delivery.delivery_id,
+                "operation_key": delivery.operation_key,
+                "reason": reason,
+                "queued_at": queued_at.isoformat(),
+                "request_id": request.state.request_id,
+            }
+        )
+        return receipt
+
     return application
 
 
