@@ -1,0 +1,184 @@
+from __future__ import annotations
+
+import asyncio
+import os
+from dataclasses import dataclass
+from pathlib import Path
+
+from dotenv import load_dotenv
+from pymongo import ASCENDING, AsyncMongoClient, DESCENDING
+from pymongo.asynchronous.database import AsyncDatabase
+from pymongo.errors import PyMongoError
+from pymongo.server_api import ServerApi
+
+_BACKEND_DIR = Path(__file__).resolve().parent
+
+
+class MongoConfigurationError(RuntimeError):
+    """Raised when required MongoDB configuration is missing."""
+
+
+class MongoConnectionError(RuntimeError):
+    """Raised when MongoDB Atlas connectivity verification fails."""
+
+
+@dataclass(frozen=True)
+class MongoSettings:
+    uri: str
+    database: str
+
+
+def load_mongo_settings(env_path: Path | None = None) -> MongoSettings:
+    target_env = env_path or (_BACKEND_DIR / ".env")
+    if target_env.exists():
+        load_dotenv(dotenv_path=target_env, override=False)
+
+    uri = os.getenv("MONGODB_URI", "").strip()
+    if not uri:
+        raise MongoConfigurationError(
+            "MONGODB_URI is not configured. Set it in backend/.env or environment variables."
+        )
+
+    database = os.getenv("MONGODB_DATABASE", "pulsebridge").strip() or "pulsebridge"
+    return MongoSettings(uri=uri, database=database)
+
+
+def has_mongo_uri(env_path: Path | None = None) -> bool:
+    target_env = env_path or (_BACKEND_DIR / ".env")
+    if target_env.exists():
+        load_dotenv(dotenv_path=target_env, override=False)
+    return bool(os.getenv("MONGODB_URI", "").strip())
+
+
+def create_mongo_client(uri: str) -> AsyncMongoClient:
+    try:
+        return AsyncMongoClient(
+            uri,
+            server_api=ServerApi("1"),
+            maxPoolSize=50,
+            minPoolSize=1,
+            serverSelectionTimeoutMS=5000,
+            connectTimeoutMS=5000,
+        )
+    except PyMongoError as exc:
+        raise MongoConnectionError(
+            "Could not initialize MongoDB Atlas client. Check MONGODB_URI and network access."
+        ) from exc
+
+
+async def ping_database(client: AsyncMongoClient) -> None:
+    try:
+        await client.admin.command("ping")
+    except PyMongoError as exc:
+        raise MongoConnectionError(
+            "Could not connect to MongoDB Atlas (ping failed). Check network access and credentials."
+        ) from exc
+
+
+async def ensure_indexes(db: AsyncDatabase) -> dict[str, list[str]]:
+    """Create collections (implicitly on index creation) and idempotent indexes."""
+    created: dict[str, list[str]] = {}
+
+    created["projects"] = [
+        await db["projects"].create_index(
+            [("slug", ASCENDING)], name="uniq_project_slug", unique=True
+        ),
+        await db["projects"].create_index(
+            [("created_at", DESCENDING)], name="idx_projects_created_at"
+        ),
+    ]
+
+    created["endpoints"] = [
+        await db["endpoints"].create_index(
+            [("project_id", ASCENDING), ("name", ASCENDING)],
+            name="uniq_endpoint_project_name",
+            unique=True,
+        ),
+        await db["endpoints"].create_index(
+            [("project_id", ASCENDING), ("status", ASCENDING)],
+            name="idx_endpoints_project_status",
+        ),
+    ]
+
+    created["events"] = [
+        await db["events"].create_index(
+            [("project_id", ASCENDING), ("event_id", ASCENDING)],
+            name="uniq_event_project_idempotency",
+            unique=True,
+        ),
+        await db["events"].create_index(
+            [("project_id", ASCENDING), ("created_at", DESCENDING)],
+            name="idx_events_project_created_at",
+        ),
+    ]
+
+    created["deliveries"] = [
+        await db["deliveries"].create_index(
+            [("event_id", ASCENDING), ("endpoint_id", ASCENDING)],
+            name="uniq_delivery_event_endpoint",
+            unique=True,
+        ),
+        await db["deliveries"].create_index(
+            [("project_id", ASCENDING), ("status", ASCENDING), ("updated_at", DESCENDING)],
+            name="idx_deliveries_project_status_updated",
+        ),
+        await db["deliveries"].create_index(
+            [("created_at", DESCENDING)],
+            name="idx_deliveries_created_at",
+        ),
+    ]
+
+    created["outbox"] = [
+        await db["outbox"].create_index(
+            [("status", ASCENDING), ("created_at", ASCENDING)],
+            name="idx_outbox_status_created",
+        ),
+        await db["outbox"].create_index(
+            [("project_id", ASCENDING), ("aggregate_id", ASCENDING)],
+            name="idx_outbox_project_aggregate",
+        ),
+    ]
+
+    created["replay_idempotency"] = [
+        await db["replay_idempotency"].create_index(
+            [("delivery_id", ASCENDING), ("idempotency_key", ASCENDING)],
+            name="uniq_replay_idempotency_key",
+            unique=True,
+        ),
+    ]
+
+    created["replay_audits"] = [
+        await db["replay_audits"].create_index(
+            [("replay_id", ASCENDING)],
+            name="uniq_replay_audit_id",
+            unique=True,
+        ),
+        await db["replay_audits"].create_index(
+            [("delivery_id", ASCENDING), ("queued_at", DESCENDING)],
+            name="idx_replay_audits_delivery_queued",
+        ),
+    ]
+
+    return created
+
+
+async def _main_async() -> None:
+    settings = load_mongo_settings()
+    client = create_mongo_client(settings.uri)
+    try:
+        await ping_database(client)
+        db = client[settings.database]
+        indexes = await ensure_indexes(db)
+        print(f"Connected to MongoDB database '{settings.database}' and ensured indexes:")
+        for collection, names in indexes.items():
+            print(f"  - {collection}: {', '.join(names)}")
+    finally:
+        await client.close()
+
+
+def main() -> None:
+    asyncio.run(_main_async())
+
+
+if __name__ == "__main__":
+    main()
