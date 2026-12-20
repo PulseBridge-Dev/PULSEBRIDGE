@@ -43,19 +43,34 @@ async def sources(request: Request):
     if not project:
         await db.command("ping")
         return {"project": None, "sources": []}
+    # Join in MongoDB so adding sources does not add client round trips.
+    # Constrain both sides of the join and keep credentials out of the result.
+    pipeline = [
+        {"$match": {"project_id": project}},
+        {"$lookup": {
+            "from": "endpoints",
+            "localField": "endpoint_ids",
+            "foreignField": "_id",
+            "pipeline": [
+                {"$match": {"project_id": project}},
+                {"$project": {"_id": 0, "name": 1, "status": 1}},
+            ],
+            "as": "destinations",
+        }},
+        {"$project": {
+            "name": 1, "status": 1, "destinations": 1,
+            "managed": {"$ne": [{"$type": "$signing_encrypted"}, "missing"]},
+        }},
+    ]
     records = []
-    async for source in db.sources.find({"project_id": project}, {"name": 1, "status": 1, "endpoint_ids": 1, "signing_encrypted": 1}):
-        targets = [
-            {"name": endpoint["name"], "status": endpoint["status"]}
-            async for endpoint in db.endpoints.find(
-                {"project_id": project, "_id": {"$in": source.get("endpoint_ids", [])}},
-                {"name": 1, "status": 1},
-            )
-        ]
+    async for source in await db.sources.aggregate(pipeline):
+        source_id = source["_id"]
         records.append({
-            "managed": "signing_encrypted" in source, "id": source["_id"], "name": source.get("name") or source["_id"],
-            "configured": source["_id"] in request.app.state.sources and source.get("status") == "active",
-            "destinations": targets,
+            "managed": source["managed"],
+            "id": source_id,
+            "name": source.get("name") or source_id,
+            "configured": source_id in request.app.state.sources and source.get("status") == "active",
+            "destinations": source["destinations"],
         })
     info = await db.projects.find_one({"_id": project}, {"name": 1})
     return {"project": project, "project_name": (info or {}).get("name"), "sources": records}

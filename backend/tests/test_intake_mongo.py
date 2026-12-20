@@ -295,3 +295,29 @@ def test_worker_success_retry_and_uncertainty(storage, monkeypatch):
         events = c.get("/v1/events").json()
         assert {e["deliveries"][0]["status"] for e in events} == {"delivered", "outcome_unknown"}
         assert db.outbox.count_documents({"status": "completed"}) == 2
+
+
+def test_source_listing_excludes_foreign_routes_and_secrets(storage):
+    db, _, _ = storage
+    db.endpoints.insert_one({
+        "_id": "foreign", "project_id": "unrelated", "name": "Private", "status": "active",
+    })
+    db.endpoints.update_one({"_id": ROUTES[0]}, {"$set": {"destination_encrypted": b"private"}})
+    db.sources.insert_many([
+        {"_id": "empty", "project_id": "proj_integration", "status": "inactive"},
+        {"_id": "mixed", "project_id": "proj_integration", "status": "active",
+         "name": "Mixed", "endpoint_ids": ["foreign", ROUTES[0], "missing", ROUTES[0]]},
+        {"_id": "unrelated", "project_id": "unrelated", "endpoint_ids": ["foreign"]},
+    ])
+    with TestClient(create_app()) as client:
+        response = client.get("/v1/sources")
+        assert response.status_code == 200
+        rows = {s["id"]: s for s in response.json()["sources"]}
+        assert set(rows) == {"empty", "mixed", "src_checkout", "other"}
+        assert rows["empty"]["destinations"] == []
+        assert rows["mixed"] == {
+            "id": "mixed", "name": "Mixed", "configured": False, "managed": False,
+            "destinations": [{"name": ROUTES[0], "status": "active"}],
+        }
+        assert rows["src_checkout"]["configured"]
+        assert len(rows["other"]["destinations"]) == 3

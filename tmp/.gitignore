@@ -15,3 +15,9 @@ secrets/
 /format78/
 /check78.cjs
 /src*.png
+
+# Isolated Fast Anything checkouts and profiler output
+/fast-sources/
+/fast-profile/
+/fast-user/
+/fast-*.json
