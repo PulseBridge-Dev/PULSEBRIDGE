@@ -50,12 +50,5 @@ def test_replay_request_rejects_short_reason() -> None:
         ReplayRequest(reason="ok", expected_generation=1)
 
 
-def test_draft_examples_endpoint_returns_valid_payload() -> None:
-    response = client.get("/v1/draft/examples")
-
-    assert response.status_code == 200
-    body = response.json()
-    assert body["event"]["event_id"] == "evt_104"
-    assert len(body["event"]["deliveries"]) == 3
-    assert body["replay_preview"]["eligible"] is False
-    assert body["replay_receipt"]["status"] == "replay_queued"
+def test_draft_examples_are_not_mounted() -> None:
+    assert client.get("/v1/draft/examples").status_code == 404

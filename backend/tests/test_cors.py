@@ -14,11 +14,10 @@ def client(monkeypatch):
 def test_allowed_dashboard(client, origin):
     for path, method, headers in [
         ("/healthz", "GET", "x-request-id"),
-        ("/v1/draft/examples", "GET", "x-request-id"),
+        ("/v1/events", "GET", "x-request-id"),
         ("/v1/deliveries/del_103_crm/preview", "GET", "x-request-id"),
         ("/v1/deliveries/del_103_crm/replay", "POST", "idempotency-key,content-type"),
         ("/v1/events/src_checkout", "POST", "x-pb-event-id,x-pb-timestamp,x-pb-signature,content-type"),
-        ("/local/sample/example", "POST", "x-pb-sample"),
     ]:
         response = client.options(path, headers={
             "Origin": origin,
