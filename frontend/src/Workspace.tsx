@@ -1,3 +1,5 @@
+import { Sources } from './Sources'
+import { api } from './api'
 import { Appearance, Brand } from './Site'
 import { EventExplorer } from './EventExplorer'
 import { useEffect, useState } from 'react'
@@ -19,7 +21,7 @@ export function Workspace({ page }: { page: string }) {
 
     async function checkHealth() {
       try {
-        const response = await fetch('/api/healthz', {
+        const response = await api('/healthz', {
           cache: 'no-store',
           signal: AbortSignal.any([
             controller.signal,
@@ -46,6 +48,7 @@ export function Workspace({ page }: { page: string }) {
     return () => controller.abort()
   }, [checks])
 
+  const sources = page === 'sources'
   const overview = page === 'overview'
   return (
     <div className="local">
@@ -55,8 +58,14 @@ export function Workspace({ page }: { page: string }) {
           <a href="#overview" aria-current={overview ? 'page' : undefined}>
             Overview
           </a>
-          <a href="#events" aria-current={!overview ? 'page' : undefined}>
+          <a
+            href="#events"
+            aria-current={page === 'events' ? 'page' : undefined}
+          >
             Events
+          </a>
+          <a href="#sources" aria-current={sources ? 'page' : undefined}>
+            Sources
           </a>
         </nav>
         <Appearance />
@@ -71,11 +80,13 @@ export function Workspace({ page }: { page: string }) {
             {statusLabels[health]}
           </span>
         </div>
-        <h1>{overview ? 'Overview' : 'Events'}</h1>
+        <h1>{overview ? 'Overview' : sources ? 'Sources' : 'Events'}</h1>
         <p>
           {overview
             ? 'Check the local API or open a sample delivery trace.'
-            : 'Sample data. Select a destination to inspect its attempts.'}
+            : sources
+              ? 'Verify a signed webhook and inspect the queue receipt.'
+              : 'Sample data. Select a destination to inspect its attempts.'}
         </p>
         {overview ? (
           <section
@@ -108,7 +119,7 @@ export function Workspace({ page }: { page: string }) {
                 <code>/healthz</code>
               </div>
               <a
-                href="http://127.0.0.1:8000/docs"
+                href={import.meta.env.API_DOCS_URL}
                 target="_blank"
                 rel="noreferrer"
               >
@@ -116,6 +127,8 @@ export function Workspace({ page }: { page: string }) {
               </a>
             </div>
           </section>
+        ) : sources ? (
+          <Sources />
         ) : (
           <EventExplorer />
         )}
