@@ -119,7 +119,7 @@ At 15 hours each per week for eight weeks, the team has 240 person-hours. Reserv
 
 |Build option|What is plausible|What would change the estimate?|
 |---|---|---|
-|Local proof|2 weeks for one fixed route, a database-backed worker and a visible outcome.|Learning SQL transactions or async Python can extend this.|
+|Local proof|2 weeks for one fixed route, a database-backed worker and a visible outcome.|Learning MongoDB transactions or async Python can extend this.|
 |Portfolio demo|8 weeks using controlled destinations and seeded failures.|Cut model calls and live alerts first if crash recovery slips.|
 |Hosted pilot|Plan separately after user trials.|Access reviews, deletion, backups, support and real provider contracts need owners.|
 
@@ -139,18 +139,18 @@ Invite three teams to a non-critical trial if the exercise succeeds. Track secon
 |Layer|Recommended starting point|Why it belongs|
 |---|---|---|
 |Web|React, TypeScript, Vite, Tailwind, TanStack Query|Typed timeline views and shared query caching. Poll active incidents before adding live sockets.|
-|API|Python, FastAPI, Pydantic, SQLAlchemy, Alembic|One validation layer, explicit transaction boundaries and reviewable migrations.|
-|Identity|Managed OpenID Connect plus local memberships|Validate token issuer, audience and expiry. Keep project permissions in PostgreSQL.|
-|Storage|PostgreSQL, encrypted payload column|Commit an event and its pending work together. Small bodies keep the initial storage path simple.|
+|API|Python, FastAPI, Pydantic, async PyMongo|One validation layer, explicit transaction boundaries and repeatable index setup.|
+|Identity|Managed OpenID Connect plus local memberships|Validate token issuer, audience and expiry. Keep project permissions in MongoDB Atlas.|
+|Storage|MongoDB Atlas, encrypted payload field|Commit an event and its pending work together. Small bodies keep the initial storage path simple.|
 |Delivery|Python worker, HTTPX, RabbitMQ via aio-pika|Separate slow HTTP calls from intake. Use a database scheduler for deadlines and broker messages for ready work.|
-|Limits|Gateway quotas, then Redis if needed|Add shared counters when replicas need a global limit. Keep retry state durable in SQL.|
-|Verification|pytest, real PostgreSQL and broker, Playwright, k6|Cover races, user actions and sustained traffic separately.|
+|Limits|Gateway quotas, then Redis if needed|Add shared counters when replicas need a global limit. Keep retry state durable in MongoDB.|
+|Verification|pytest, real MongoDB Atlas and broker, Playwright, k6|Cover races, user actions and sustained traffic separately.|
 |Operations|Docker Compose, GitHub Actions, structured logs|Reproduce the demo locally. Add OpenTelemetry and Prometheus/Grafana as trace volume grows.|
 
 
 ## Stack decisions that reduce risk
 
-Use the README stack in stages. A PostgreSQL-only worker can prove the first slice. Add RabbitMQ to exercise independent worker scaling and broker recovery. Keep one scheduler active when switching. Redis and an LLM have no role in acknowledging an event.
+Use the README stack in stages. A MongoDB-only worker can prove the first slice. Add RabbitMQ to exercise independent worker scaling and broker recovery. Keep one scheduler active when switching. Redis and an LLM have no role in acknowledging an event.
 
 For a local presentation, run the stack on one laptop. For hosting, price an always-on worker, API, database, broker, backups, logs and traffic together. Set a spending limit before opening signups. A sleeping worker will distort delivery delays.
 
@@ -185,16 +185,16 @@ A malformed signature ends flow 1 before work is created. A failed model call af
 
 ## Figure 2   /   Level 1
 
-The relay at the upper right publishes a due job to RabbitMQ at the lower left. The worker saves each outcome in PostgreSQL before acknowledging the job. The dashboard reads the same database through the API.
+The relay at the upper right publishes a due job to RabbitMQ at the lower left. The worker saves each outcome in MongoDB Atlas before acknowledging the job. The dashboard reads the same database through the API.
 
 
 ## What changes in storage?
 
 1. Resolve the source to a project. Verify the exact bytes, freshness and limits. In one transaction insert the event, snapshot its routes and create one pending job per delivery. On rollback return a retryable service error.
 
-2. The relay claims due rows with a short lease. Publish a persistent job to a durable queue. Mark it published only after a positive confirm and successful routing. A missing confirm leaves the job eligible for another publish.
+2. The relay claims due documents with a short lease. Publish a persistent job to a durable queue. Mark it published only after a positive confirm and successful routing. A missing confirm leaves the job eligible for another publish.
 
-3. The worker checks job generation and claims the delivery atomically. Commit an attempt start, release SQL locks and send. Commit the outcome with the matching lease token. A retry creates a new due outbox row in that same transaction.
+3. The worker checks job generation and claims the delivery atomically. Commit an attempt start, finish the database transaction before sending. Commit the outcome with the matching lease token. A retry creates a new due outbox document in that same transaction.
 
 4. Poll the event resource for a masked summary. For an incident, derive evidence from attempts. Persist the replay decision and new job together so an operator can trace who authorized each send.
 
@@ -230,7 +230,7 @@ If CRM instead rejects the request with 422, correct the mapping in the receiver
 
 ## Figure 4   /   One codebase, separate processes
 
-FastAPI handles human requests and signed webhooks on separate routes. The relay reads due work from PostgreSQL. Workers use the same database for leases and results and a restricted outbound connection for receiver calls. Avoid shared process memory as a source of truth.
+FastAPI handles human requests and signed webhooks on separate routes. The relay reads due work from MongoDB Atlas. Workers use the same database for leases and results and a restricted outbound connection for receiver calls. Avoid shared process memory as a source of truth.
 
 
 ## ADR 01   /   Keep intake durable
@@ -313,15 +313,15 @@ Repeated boxes are the same relation. Publish receipt denotes confirmation field
 
 ## Ownership and constraints
 
-Use UUID primary keys and timezone-aware timestamps. Every project-owned row carries org_id and project_id. Reference the composite parent key so a child cannot point into another tenant. Use a transaction-local tenant context if adding row-level security. Test pooled connections across tenants.
+Use stable document identifiers and timezone-aware timestamps. Include org_id and project_id in every project-owned document. Scope each lookup, update and reference check to the authenticated tenant. Enforce uniqueness with compound indexes and test cross-tenant access.
 
 Maintain a unique membership per organization and identity. Project owners manage routes, operators investigate and replay, and viewers read masked outcomes. Never grant a user access from a URL parameter alone.
 
 
-# Table and index catalogue
+# Collection and index catalogue
 
 
-|Relation|Important columns and integrity rules|
+|Collection|Important fields and integrity rules|
 |---|---|
 |organizations, users, memberships|Organization name, user identity issuer and subject, membership role. Unique issuer plus subject and unique organization plus user.|
 |projects, endpoints|Project name, public endpoint ID, signing key reference, enabled flag. Public IDs are unique and reveal no secret.|
@@ -329,7 +329,7 @@ Maintain a unique membership per organization and identity. Project owners manag
 |events|External ID, body digest, encrypted bytes, expiry and receipt time. Unique endpoint plus external ID within tenant.|
 |deliveries|Event, destination, target version, operation key, state, generation, next due time and lease token. Unique event plus destination.|
 |attempts|Delivery, sequence, start, end, HTTP status, latency and error category. Unique delivery plus sequence. Finish once.|
-|outbox|Delivery, generation, due time, lease expiry and published time. Unique delivery plus generation. Index unpublished rows by due time.|
+|outbox|Delivery, generation, due time, lease expiry and published time. Unique delivery plus generation. Index unpublished documents by due time.|
 |replays, audit_logs|Actor, reason, resource, request key, request digest, decision and timestamp. Unique replay key per project. Restrict audit mutation.|
 
 
@@ -443,8 +443,8 @@ Rudranil leads the dashboard and API integration. Debdoot leads persistence and 
 
 |Week|Rudranil|Debdoot|Exit check|
 |---|---|---|---|
-|1|Fixtures, sign-in shell and contract|Compose, SQL migrations and membership|Both laptops pass the same tenant test.|
-|2|Sample sender and event detail|Signed intake and first SQL worker|One request produces one visible receiver receipt.|
+|1|Fixtures, sign-in shell and contract|Compose, MongoDB index setup and membership|Both laptops pass the same tenant test.|
+|2|Sample sender and event detail|Signed intake and first MongoDB worker|One request produces one visible receiver receipt.|
 |3|Route setup and error states|Broker relay, confirms and worker leases|Broker outage loses no accepted IDs.|
 |4|Recovery preview and audit view|Retry scheduler and replay transaction|A double click schedules one recovery.|
 |5|Filters, timeline and metrics|Cursor queries and state aggregation|One failed route stands out among two successes.|
@@ -478,7 +478,7 @@ Create a migration for projects, endpoints, events, deliveries and outbox. Seed 
 
 ## Day 4   /   Deliver and observe
 
-Claim due SQL work and post to the simulator. Record a 204 and a latency. Read it through GET /v1/events/{event_id}. Build the React view against a matching fixture while the worker is developed.
+Claim due MongoDB work and post to the simulator. Record a 204 and a latency. Read it through GET /v1/events/{event_id}. Build the React view against a matching fixture while the worker is developed.
 
 
 ## Day 5   /   Break the happy path
@@ -500,7 +500,7 @@ All checks below are planned. Run them against disposable fixtures with a receiv
 |---|---|---|
 |T01 / F1|Invalid signature, stale time or body over limit|401 or 413 before any event or outbox insert.|
 |T02 / F2|Submit 20 concurrent copies and then reuse ID with changed bytes.|One event, one job per route, then 409.|
-|T03 / F2|Crash after SQL commit and before publishing.|Relay resumes. No accepted event disappears.|
+|T03 / F2|Crash after MongoDB commit and before publishing.|Relay resumes. No accepted event disappears.|
 |T04 / F3|Two successes and one validation failure|UI reports partial failure and displays the correct attempt only on its route.|
 |T05 / F4|429 then 204 with a controlled clock|No early retry. One successful effect.|
 |T06 / F4|Receiver writes then drops its response without deduplication.|Unknown state blocks automatic and manual resend until reconciled.|
@@ -517,7 +517,7 @@ All checks below are planned. Run them against disposable fixtures with a receiv
 
 ## Six-minute walkthrough
 
-1. Create a project with three simulated routes. Submit payment.confirmed twice with the same ID. Compare the two receipts and one event row.
+1. Create a project with three simulated routes. Submit payment.confirmed twice with the same ID. Compare the two receipts and one event document.
 
 2. Make CRM return 429 and then 204. Watch the deadline and inspect the receiver ledger. Show that neither successful neighbor ran twice.
 
@@ -557,7 +557,7 @@ The receiver may commit before the connection fails. The worker sees a timeout a
 
 ## Why use both a database and a broker?
 
-The database owns long-lived intent, deadlines and evidence. The broker distributes ready work. If a single SQL worker meets the measured need, keeping that design is a reasonable simplification.
+The database owns long-lived intent, deadlines and evidence. The broker distributes ready work. If a single MongoDB worker meets the measured need, keeping that design is a reasonable simplification.
 
 
 ## What happens if the relay publishes twice?
