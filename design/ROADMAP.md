@@ -33,7 +33,7 @@ Run a short evaluation with five developers. Give them the two scenarios in alte
 | Week | Design and frontend | Backend and operations | Exit test |
 | --- | --- | --- | --- |
 | 1 | Finalize the application shell, navigation, states and clickable incident flow | Agree on OpenAPI shapes, identity, entity ownership and a synthetic receiver | Both developers can describe the two replay outcomes using the same fixture |
-| 2 | Build project setup and first event detail against fixtures | Add migrations, signed intake and durable event plus job commit | A duplicated signed submission returns the same receipt |
+| 2 | Build project setup and first event detail against fixtures | Add collection indexes, signed intake and durable event plus job commit | A duplicated signed submission returns the same receipt |
 | 3 | Build destination status rows and attempt timeline | Process work in a local Python worker, then add the broker relay as planned | The UI shows receipt and delivery outcome through the API |
 | 4 | Build replay preview, reason form, confirmation and audit receipt | Recheck tenant, eligibility, expiry, version and generation in a transaction | A stale preview fails cleanly and repeated confirmation creates one job |
 | 5 | Build event filters, cursor pagination, metrics and polling | Aggregate per-project attempts, queue age and latency | Filters preserve their values and stale data is visibly labeled |
@@ -55,7 +55,7 @@ Suggested split from the development handbook. Rudranil owns the frontend shell,
 | IncidentEvidence | Proposed project-scoped incident list and evidence fields from attempt records |
 | DestinationSetup | POST /v1/destinations with owner authorization and outbound policy validation |
 
-Build the production interface in React, TypeScript and Vite. Use TanStack Query for API state and lightweight CSS or Tailwind for shared tokens. Connect to FastAPI with generated OpenAPI types once the routes exist. Keep eligibility and replay state in the API backed by PostgreSQL. A browser preview can become stale, so the server rechecks it during the write. For the first version, poll active event detail every five seconds and stop polling on hidden tabs. Keep the last successful results visible if refresh fails and label the time of the last update.
+Build the production interface in React, TypeScript and Vite. Use TanStack Query for API state and lightweight CSS or Tailwind for shared tokens. Connect to FastAPI with generated OpenAPI types once the routes exist. Keep eligibility and replay state in the API backed by MongoDB Atlas. A browser preview can become stale, so the server rechecks it during the write. For the first version, poll active event detail every five seconds and stop polling on hidden tabs. Keep the last successful results visible if refresh fails and label the time of the last update.
 
 ## Design system
 

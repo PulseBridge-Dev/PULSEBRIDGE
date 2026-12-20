@@ -4,6 +4,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 DeliveryStatus = Literal[
+    "queued",
     "pending",
     "delivered",
     "rejected",
@@ -40,6 +41,20 @@ class DeliverySummary(BaseModel):
     config_version: int = Field(..., ge=1, examples=[3])
     generation: int = Field(..., ge=1, examples=[2])
     attempts: list[AttemptSummary] = Field(default_factory=list)
+
+
+class Destination(BaseModel):
+    delivery_id: str
+    name: str
+    status: Literal["queued"] = "queued"
+
+
+class IntakeReceipt(BaseModel):
+    event_id: str
+    external_event_id: str
+    status: Literal["accepted"] = "accepted"
+    accepted_at: datetime
+    destinations: list[Destination]
 
 
 class EventSummary(BaseModel):
@@ -137,6 +152,7 @@ class EventSummary(BaseModel):
     event_type: str
     source_name: str
     received_at: datetime
+    receipt: IntakeReceipt | None = None
     deliveries: list[DeliverySummary]
 
 

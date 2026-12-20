@@ -4,7 +4,7 @@ from backend.main import create_app
 
 
 def test_evt_103_preview_and_queue_replay_succeeds() -> None:
-    app = create_app()
+    app = create_app(use_mongo=False)
     client = TestClient(app)
 
     preview_res = client.get("/v1/deliveries/del_103_crm/preview")
@@ -44,7 +44,7 @@ def test_evt_103_preview_and_queue_replay_succeeds() -> None:
 
 
 def test_duplicate_replay_with_same_idempotency_key_does_not_duplicate_job() -> None:
-    app = create_app()
+    app = create_app(use_mongo=False)
     client = TestClient(app)
     headers = {"Idempotency-Key": "idem-evt103-dup"}
     body = {"reason": "Fixed CRM field mapping", "expected_generation": 1}
@@ -59,7 +59,7 @@ def test_duplicate_replay_with_same_idempotency_key_does_not_duplicate_job() -> 
 
 
 def test_reused_idempotency_key_with_different_reason_returns_conflict() -> None:
-    app = create_app()
+    app = create_app(use_mongo=False)
     client = TestClient(app)
     headers = {"Idempotency-Key": "idem-evt103-conflict"}
 
@@ -80,7 +80,7 @@ def test_reused_idempotency_key_with_different_reason_returns_conflict() -> None
 
 
 def test_replay_requires_valid_reason_and_idempotency_key() -> None:
-    app = create_app()
+    app = create_app(use_mongo=False)
     client = TestClient(app)
 
     missing_key = client.post(
@@ -99,7 +99,7 @@ def test_replay_requires_valid_reason_and_idempotency_key() -> None:
 
 
 def test_evt_104_unknown_outcome_remains_blocked() -> None:
-    app = create_app()
+    app = create_app(use_mongo=False)
     client = TestClient(app)
 
     preview_res = client.get("/v1/deliveries/del_104_crm/preview")
@@ -119,7 +119,7 @@ def test_evt_104_unknown_outcome_remains_blocked() -> None:
 
 
 def test_already_delivered_route_cannot_be_replayed() -> None:
-    app = create_app()
+    app = create_app(use_mongo=False)
     client = TestClient(app)
 
     preview_res = client.get("/v1/deliveries/del_104_orders/preview")

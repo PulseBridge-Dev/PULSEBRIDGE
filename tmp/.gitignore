@@ -1,0 +1,23 @@
+# Private environment files and local credentials
+.env
+.env.*
+*.env
+*.env.*
+.envrc
+!.env.example
+*.key
+*.p12
+*.pfx
+*.pem
+secrets/
+/mongo-day78/
+/node-compile-cache/
+/format78/
+/check78.cjs
+/src*.png
+
+# Isolated Fast Anything checkouts and profiler output
+/fast-sources/
+/fast-profile/
+/fast-user/
+/fast-*.json

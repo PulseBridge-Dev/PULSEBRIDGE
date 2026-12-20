@@ -1,5 +1,5 @@
 import { createElement, useState, useEffect } from 'react'
-import event from './fixtures/day3-event.json'
+import { api } from './api'
 import '../../design/theme.js'
 import '../../design/theme.css'
 
@@ -9,9 +9,9 @@ export const Brand = () => (
       viewBox="0 0 36 32"
       fill="none"
       stroke="currentColor"
-      stroke-width="3.3"
-      stroke-linecap="round"
-      stroke-linejoin="round"
+      strokeWidth="3.3"
+      strokeLinecap="round"
+      strokeLinejoin="round"
       aria-hidden="true"
     >
       <path d="M2 17h6l5-13 8 24 5-13h8" />
@@ -20,115 +20,41 @@ export const Brand = () => (
   </a>
 )
 export const Appearance = () => createElement('pb-appearance')
-const demo = '/demo/index.html'
 const steps = [
-  [
-    'Trace the event',
-    'Follow payment.confirmed from Checkout API to three receivers. Orders and chat both accepted it.',
-    'View deliveries',
-    '#events',
-  ],
-  [
-    'Check the receipt',
-    'CRM stopped responding after a retry. A timeout leaves the outcome unknown. Check the operation key before another send.',
-    'Inspect timeout',
-    demo + '#detail/evt_104',
-  ],
-  [
-    'Replay one delivery',
-    'CRM rejected customer.updated with HTTP 422. Fix the mapping, record a reason and queue just that delivery.',
-    'Review rejection',
-    demo + '#detail/evt_103',
-  ],
+  ['Connect a source', 'Configure the signing key and destinations for your project.', 'View sources', '#sources'],
+  ['Trace an event', 'Inspect delivery status and the evidence recorded for each attempt.', 'View events', '#events'],
+  ['Review a replay', 'Check the receiver outcome and record a reason before queueing a retry.', 'Review deliveries', '#events'],
 ]
+
 function Trace() {
-  const [selected, select] = useState(2)
-  const delivery = event.deliveries[selected]
-  const attempt = delivery.attempts.at(-1)!
+  const [status, setStatus] = useState('Checking connection')
+  useEffect(() => {
+    const controller = new AbortController()
+    api('/readyz', { signal: AbortSignal.any([controller.signal, AbortSignal.timeout(8000)]) })
+      .then(async response => {
+        if (!response.ok || (await response.json()).status !== 'ok') throw Error()
+        if (!controller.signal.aborted) setStatus('Connected')
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setStatus('Unavailable')
+      })
+    return () => controller.abort()
+  }, [])
   return (
-    <section className="trace" aria-label="Interactive sample event">
+    <section className="trace" aria-label="Workspace connection">
       <header>
-        <strong>Delivery trace</strong>
-        <span>Sample event</span>
+        <strong>Workspace connection</strong>
+        <span role="status">{status}</span>
       </header>
-      <div className="flow">
-        <div className="origin">
-          <svg
-            viewBox="0 0 24 24"
-            width="22"
-            stroke="currentColor"
-            fill="none"
-            strokeWidth="1.7"
-          >
-            <path d="M9 6l-6 6 6 6m6-12 6 6-6 6" />
-          </svg>
-          Checkout API<code>{event.event_type}</code>
-        </div>
-        <svg
-          className="wires"
-          viewBox="0 0 160 240"
-          preserveAspectRatio="none"
-          aria-hidden="true"
-        >
-          {[
-            'M0 120H32C92 120 58 40 122 40H160',
-            'M0 120H160',
-            'M0 120H32C92 120 58 200 122 200H160',
-          ].map((d, i) => (
-            <g key={d} className={i === 2 ? 'held' : ''}>
-              <path d={d} />
-              <path
-                d={d}
-                className="packet"
-                pathLength="100"
-                style={{ animationDelay: -i * 0.7 + 's' }}
-              />
-            </g>
-          ))}
-        </svg>
-        <div className="targets">
-          {event.deliveries.map((item, i) => (
-            <button
-              key={item.id}
-              className={i === 2 ? 'held' : ''}
-              aria-pressed={i === selected}
-              onClick={() => select(i)}
-            >
-              <svg
-                viewBox="0 0 24 24"
-                width="21"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.6"
-                strokeLinejoin="round"
-              >
-                <path
-                  d={
-                    [
-                      'M3 7l9-5 9 5v10l-9 5-9-5zM3 7l9 5 9-5m-9 5v10',
-                      'M3 4h18v13H9l-6 4zM7 9h10M7 13h6',
-                      'M4 20v-2a5 5 0 015-5h6a5 5 0 015 5v2zM16 7a4 4 0 11-8 0 4 4 0 018 0',
-                    ][i]
-                  }
-                />
-              </svg>
-              {item.destination}
-              <code>{item.attempts.at(-1)?.http_status ?? 'Timeout'}</code>
-            </button>
-          ))}
-        </div>
+      <div className="workspace-links">
+        {steps.map(([title, text, , href], index) => (
+          <a key={title} href={href}>
+            <code>0{index + 1}</code>
+            <div><strong>{title}</strong><p>{text}</p></div>
+            <span aria-hidden="true">?</span>
+          </a>
+        ))}
       </div>
-      <footer aria-live="polite">
-        <strong className={selected === 2 ? 'held' : ''}>
-          {delivery.destination} ·{' '}
-          {attempt.http_status ? 'Delivered' : 'Outcome unknown'}
-        </strong>
-        <code>{attempt.duration_ms} ms</code>
-        <p>{attempt.summary}</p>
-        <a href={selected === 2 ? demo + '#detail/evt_104' : '#events'}>
-          {selected === 2 ? 'Inspect incident' : 'View event'} →
-        </a>
-      </footer>
     </section>
   )
 }
@@ -198,8 +124,8 @@ export function Site() {
             the delivery that failed.
           </p>
           <div className="actions">
-            <a className="cta solid" href={demo}>
-              Open demo <span>→</span>
+            <a className="cta solid" href="#events">
+              View events <span>→</span>
             </a>
             <a href="#workflow" className="cta">
               How it works
@@ -215,7 +141,7 @@ export function Site() {
             <br />
             to recovery
           </h2>
-          <p>Try both outcomes in the sandbox. No live webhooks are sent.</p>
+          <p>Follow a webhook from intake to recovery.</p>
         </div>
         <ol>
           {steps.map(([title, text, label, url], i) => (
@@ -234,15 +160,15 @@ export function Site() {
           {[
             [
               'Can I send a real webhook?',
-              'The demo uses sample events in your browser. Refresh or choose Reset demo to restore the original incidents. The local workspace checks a real FastAPI health endpoint.',
+              'Configure a source, its server-side signing key and destinations first. The Sources page shows the intake path and signing instructions.',
             ],
             [
               'Why is replay blocked after a timeout?',
-              'CRM may already have saved the record. Look up the operation key at the receiver before deciding whether a retry is safe.',
+              'The receiver may already have saved the record. Look up the operation key at the receiver before deciding whether a retry is safe.',
             ],
             [
-              'How do I join the pilot?',
-              'Open the demo and choose Join pilot. You can review a public GitHub issue before posting. Leave out secrets, contact details and private payloads.',
+              'Why is my event list empty?',
+              'Events appear after a signed webhook is accepted for the configured project. Check the workspace connection and source settings.',
             ],
           ].map(([q, a]) => (
             <details key={q}>
@@ -254,7 +180,7 @@ export function Site() {
       </section>
       <footer>
         <Brand />
-        <a href={demo}>Open demo →</a>
+        <a href="#events">View events →</a>
       </footer>
     </main>
   )
