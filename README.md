@@ -50,7 +50,11 @@ npm.cmd ci
 npm.cmd run dev
 ```
 
-The local proxy defaults to `http://127.0.0.1:8000`. To override it, copy `frontend/.env.example` to `frontend/.env.local` and set `PULSEBRIDGE_API_TARGET`. The example contains only a local URL. Keep private values in ignored environment files and remember that Vite exposes variables prefixed with `VITE_` to the browser.
+Set `PULSEBRIDGE_API_TARGET=http://127.0.0.1:8000` in `frontend/.env` and `FRONTEND_URL=http://localhost:5173` in `backend/.env`. Restart both services after changes. Vite forwards `/api/*` to FastAPI without the prefix. The API docs link opens the configured backend directly. Use a public origin without credentials, paths or query parameters.
+
+FastAPI allows the configured origin and, for loopback development, its localhost or 127.0.0.1 equivalent on the same port. The local sample signer also requires a loopback client and the sample header. Run the sandbox below to enable it. Keep webhook secrets on the backend.
+
+Overview checks health. Events loads the draft event example with local samples as fallback. Replay review and queueing use the backend delivery ID, preview generation and an idempotency key. Sources sends the fixed sample through the server-side signer to the signed intake endpoint.
 
 Open the [workspace](http://127.0.0.1:5173/#overview) and select **Check connection**. The status should show **API connected**. Stop FastAPI and check again to see **API unavailable**, then restart FastAPI and retry.
 
@@ -93,7 +97,25 @@ Open [Events](http://127.0.0.1:5173/#events), then inspect **Orders API**, **Tea
 
 Choose an event to compare the shared sample with three typed fixtures. The additional records show operation keys, configuration versions and retry evidence. Inspect the draft API examples at [GET /v1/draft/examples](http://127.0.0.1:8000/v1/draft/examples).
 
-The dashboard reads [a shared sample event](frontend/src/fixtures/day3-event.json). The backend suite validates that same file against the [Day 3 models](backend/event_models.py). The fixture is available without a running API. Webhook intake, database storage, event APIs, and replay execution are later milestones.
+The Events page reads [a shared sample event](frontend/src/fixtures/day3-event.json). The backend suite validates it against the [Day 3 models](backend/event_models.py). The Sources page uses the local API. Delivery execution comes later.
+
+## Days 7 and 8 · Signed webhook intake
+
+Install the development requirements above. To check the sample signature offline, run this from the repository root. It uses a temporary key and needs no server, credentials or database.
+
+```powershell
+backend/.venv/Scripts/python.exe -m backend.sender --check --event-id payment_42
+```
+
+For a durable receipt, use the local sandbox with `mongod.exe` on PATH. Stop any other API on port 8000 first. Run `.\backend\start_local.ps1` in terminal A and start Vite as above in terminal B. This sandbox uses the loopback replica set `pbdev` on port 27047, database `pulsebridge_local_intake` and ignored keys in `backend/.env.intake`. Keep the keys private and stable. The local database process stays running when the API exits.
+
+Open [Sources](http://127.0.0.1:5173/#sources). Choose **Send signed event**, then **Send again**. Compare the event ID, acceptance time and three delivery IDs. Only the request ID and duplicate flag should change. **New event** creates a fresh sender ID. To retry from PowerShell, copy the command from the page. The fixed sample signer runs only in the local sandbox.
+
+Senders POST JSON up to 256 KiB to `/v1/events/src_checkout`. Set `X-PB-Event-ID` to 1–128 ASCII letters, digits, underscores or hyphens and `X-PB-Timestamp` to Unix seconds within five minutes of the server clock. Sign the timestamp, a dot, the sender ID, a dot and the exact body bytes with HMAC-SHA256. Set `X-PB-Signature` to the lowercase hex digest. Include a string `event_type` such as `payment.confirmed`.
+
+HTTP 202 confirms the event, deliveries and outbox jobs committed together. Queued describes the original receipt. On timeout or 503, retry the same bytes and ID with a fresh timestamp and signature. Reusing an ID with different bytes within the same organization, project and source returns 409. Invalid signatures return 401 before storage.
+
+To run the transaction tests against the running local replica set, set `$env:PB_TEST_MONGO_PORT='27047'` and run the backend suite above. Tests create and drop isolated databases with random names. Without this variable the MongoDB integration tests skip.
 
 A draft replay preview for this fixture would return `eligible: false` and show the operation key with a reason to check the CRM receipt. For a separate, confirmed rejection, a future replay request can pair the preview version with a reason. A successful request will return the new replay ID and the selected delivery ID with status `queued`.
 
@@ -109,21 +131,21 @@ The [CI workflow](.github/workflows/ci.yml) runs on pushes and pull requests. It
 
 ## Day 6 — MongoDB Atlas setup
 
-PulseBridge uses **MongoDB Atlas** with the official synchronous **PyMongo** driver (`pymongo` + `python-dotenv`) and FastAPI `lifespan` connection management.
+PulseBridge uses **MongoDB Atlas** with the asynchronous **PyMongo** driver (`pymongo` + `python-dotenv`) and FastAPI `lifespan` connection management.
 
 ### 1. Atlas database user & network access
 1. In MongoDB Atlas, create a **Database User** (SCRAM / password auth) with read/write access to your target database (for example, `pulsebridge`).
 2. Under **Network Access**, add your current IP address (or the restricted CIDR for your dev/staging environment).
 
 ### 2. Environment configuration
-Copy `backend/.env.example` to `backend/.env` (never commit `backend/.env`):
+Create `backend/.env` from `backend/.env.example` only if it is missing. Keep the URI on the backend. Commit only placeholder values in examples. Never place the URI in a Vite variable or a static asset.
 
 ```ini
 MONGODB_URI=mongodb+srv://<username>:<password>@<cluster>.mongodb.net/?appName=PulseBridge
 MONGODB_DATABASE=pulsebridge
 ```
 
-When `MONGODB_URI` is present, FastAPI connects to Atlas on startup, verifies connectivity with a `ping` command using the MongoDB Stable API (`ServerApi("1")`), ensures indexes, and closes the client on shutdown.
+For persistent replay data, set both variables on the backend. Without a URI the existing local demo uses temporary in-memory data. With a configured URI, FastAPI connects to Atlas on startup, verifies connectivity with a `ping` command using the MongoDB Stable API (`ServerApi("1")`), ensures indexes, and closes the client on shutdown.
 
 ### 3. Install dependencies, initialize indexes, and seed demo data
 Run from the `PULSEBRIDGE` repository root:
@@ -137,8 +159,8 @@ backend\.venv\Scripts\python.exe -m backend.seed
 - `python -m backend.db` initializes collections and idempotent indexes (`projects`, `endpoints`, `events`, `deliveries`, `outbox`, `replay_idempotency`, `replay_audits`).
 - `python -m backend.seed` idempotently upserts the `PulseBridge Demo` project, 3 endpoints (`Orders API`, `Team chat`, `CRM sync`), 3 demo events (`evt_104`, `evt_103`, `evt_102`), and 5 demo deliveries using `$setOnInsert` so existing replay state is preserved across repeated runs.
 
-### 4. Schema evolution (no Alembic)
-MongoDB is schemaless at the storage engine level and does **not** use Alembic migrations. Instead:
+### 4. Collection and index changes
+Use MongoDB Atlas for persistent storage across all environments.
 - Index changes are declared explicitly and idempotently in [backend/db.py](backend/db.py) (`ensure_indexes`).
 - Document shape updates use additive, backward-compatible fields and idempotent upserts/backfills rather than destructive table alterations.
 
