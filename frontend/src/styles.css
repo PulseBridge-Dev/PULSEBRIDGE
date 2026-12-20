@@ -639,6 +639,47 @@ summary {
   }
 }
 
+.detail-navigation {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-block: 18px;
+  font-size: 14px;
+}
+.detail-message {
+  display: grid;
+  justify-items: start;
+  gap: 12px;
+  padding: 24px;
+  overflow-wrap: anywhere;
+}
+.event-summary-actions {
+  display: grid;
+  justify-items: start;
+  flex-shrink: 0;
+  gap: 12px;
+}
+.receiver-label {
+  display: grid;
+  gap: 4px;
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.receiver-label small {
+  padding-left: 24px;
+}
+.event-heading > div:first-child,
+.delivery-status {
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.delivery summary .delivery-status {
+  flex-shrink: 0;
+  max-width: 45%;
+  text-align: right;
+}
 .event-details {
   scroll-margin-top: 100px;
 }

@@ -20,10 +20,11 @@ type AuditReceipt = {
 type DeliveryRecord = {
   id: string
   destination: string
+  destinationId: string
   status: DeliveryStatus
-  operationKey?: string
-  version?: number
-  generation?: number
+  operationKey: string
+  version: number
+  generation: number
   auditReceipt?: AuditReceipt
   attempts: AttemptRecord[]
 }
@@ -67,6 +68,7 @@ function fromApi(event: EventSummary): EventDetail {
     deliveries: event.deliveries.map((d) => ({
       id: d.delivery_id,
       destination: d.destination_name,
+      destinationId: d.destination_id,
       status: d.status,
       operationKey: d.operation_key,
       version: d.config_version,
@@ -90,6 +92,7 @@ const attemptLabels: Record<string, string> = {
   rejected: 'Rejected',
   rate_limited: 'Rate limited',
   timeout: 'Timed out',
+  network_error: 'Network error',
   replay_queued: 'Replay queued',
 }
 
@@ -118,11 +121,33 @@ function extractErrorMessage(payload: unknown, fallback: string): string {
   return fallback
 }
 
+const eventDate = new Intl.DateTimeFormat('en-GB', {
+  timeZone: 'UTC', day: 'numeric', month: 'short', year: 'numeric',
+})
+
+function timestamp(value: string) {
+  const date = new Date(value)
+  return eventDate.format(date) + ' · ' + utcClock.format(date) + ' UTC'
+}
+
+function attemptSummary(attempts: AttemptRecord[]) {
+  const latest = attempts.at(-1)
+  if (!latest) return 'No attempts yet'
+  const parts = [
+    attempts.length === 1 ? '1 attempt' : attempts.length + ' attempts',
+    latest.http_status ? 'HTTP ' + latest.http_status : attemptLabels[latest.outcome],
+  ]
+  if (latest.duration_ms !== null) parts.push(latest.duration_ms + ' ms')
+  return parts.join(' · ')
+}
+
 function EventCard({
   event,
+  standalone,
   onReviewReplay,
 }: {
   event: EventDetail
+  standalone: boolean
   onReviewReplay: (event: EventDetail, delivery: DeliveryRecord) => void
 }) {
   const delivered = event.deliveries.filter(
@@ -134,16 +159,20 @@ function EventCard({
       <div className="event-heading">
         <div>
           <h2 id={event.id}>{event.event_type}</h2>
-          <p>
-            {event.source} · <code>{event.id}</code> ·{' '}
-            {utcClock.format(new Date(event.received_at))} UTC{' '}
-            {event.externalId && <code> · {event.externalId}</code>}
-          </p>
+          <p>{event.source} · <time dateTime={event.received_at}>{timestamp(event.received_at)}</time></p>
+          <p>Event ID <code>{event.id}</code></p>
+          {event.externalId && <p>Sender ID <code>{event.externalId}</code></p>}
         </div>
-        <span className="event-count">
-          {delivered} of {event.deliveries.length} delivered
-        </span>
+        <div className="event-summary-actions">
+          <span className="event-count">{delivered} of {event.deliveries.length} delivered</span>
+          {!standalone && <a className="cta" href={'#events/' + encodeURIComponent(event.id)}>
+            Open event
+          </a>}
+        </div>
       </div>
+      {event.deliveries.length === 0 && (
+        <p className="delivery">No destinations recorded for this event.</p>
+      )}
       {event.receipt && (
         <details className="intake-receipt">
           <summary>
@@ -171,22 +200,29 @@ function EventCard({
         </details>
       )}
       {event.deliveries.map((delivery) => {
+        const latest = delivery.attempts.at(-1)
         const canReview =
           (delivery.status === 'rejected' || delivery.status === 'outcome_unknown')
         return (
           <details className="delivery" key={delivery.id} open={canReview || Boolean(delivery.auditReceipt)}>
             <summary>
-              <strong>{delivery.destination}</strong>
+              <span className="receiver-label">
+                <strong>{delivery.destination}</strong>
+                <small>{attemptSummary(delivery.attempts)}</small>
+              </span>
               <span className={`delivery-status ${delivery.status}`}>
                 {deliveryStatusLabels[delivery.status] ?? delivery.status}
               </span>
             </summary>
-            {delivery.operationKey && (
-              <p className="operation">
-                Operation key <code>{delivery.operationKey}</code> · Config v
-                {delivery.version} · Generation {delivery.generation}
-              </p>
-            )}
+            <p className="operation">
+              Destination ID <code>{delivery.destinationId}</code><br />
+              {delivery.operationKey === delivery.id ? 'Delivery ID and operation key' : 'Delivery ID'}{' '}
+              <code>{delivery.id}</code>
+              {delivery.operationKey && delivery.operationKey !== delivery.id && (
+                <><br />Operation key <code>{delivery.operationKey}</code></>
+              )}
+              <br />Config v{delivery.version} · Generation {delivery.generation}
+            </p>
             {delivery.auditReceipt && (
               <div className="replay-callout ok" role="status">
                 <strong>Replay queued</strong> · Receipt{' '}
@@ -220,7 +256,7 @@ function EventCard({
                     <p>{attempt.summary}</p>
                     <small>
                       <time dateTime={attempt.attempted_at}>
-                        {utcClock.format(new Date(attempt.attempted_at))} UTC
+                        {timestamp(attempt.attempted_at)}
                       </time>{' '}
                       {attempt.duration_ms !== null && (
                         <> · {attempt.duration_ms} ms</>
@@ -228,8 +264,8 @@ function EventCard({
                     </small>
                     {attempt.retryAt && (
                       <p>
-                        Next scheduled retry at{' '}
-                        {utcClock.format(new Date(attempt.retryAt))} UTC
+                        {attempt === latest && delivery.status === 'pending' ? 'Next retry' : 'Retry scheduled'}{' '}
+                        <time dateTime={attempt.retryAt}>{timestamp(attempt.retryAt)}</time>
                       </p>
                     )}
                   </li>
@@ -248,17 +284,44 @@ const eventFilters = Object.keys(deliveryStatusLabels) as DeliveryStatus[]
 const statusPriority: DeliveryStatus[] = [
   'outcome_unknown', 'rejected', 'replay_queued', 'pending', 'queued', 'delivered',
 ]
-const eventDate = new Intl.DateTimeFormat('en-GB', {
-  timeZone: 'UTC', day: 'numeric', month: 'short', year: 'numeric',
-})
+function eventListPath(status: DeliveryStatus | '', cursor: string) {
+  const params = new URLSearchParams({ limit: '6' })
+  if (status) params.set('status', status)
+  if (cursor) params.set('cursor', cursor)
+  return '/v1/events?' + params
+}
 
-export function EventExplorer() {
-  const [events, setEvents] = useState<EventDetail[]>([])
+// Keep the list position while a detail page loads independently of that list.
+function useEventListPosition() {
   const [selectedId, setSelectedId] = useState('')
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState(false)
   const [status, setStatus] = useState<DeliveryStatus | ''>('')
   const [cursors, setCursors] = useState([''])
+  return { selectedId, setSelectedId, status, setStatus, cursors, setCursors }
+}
+
+export function EventExplorer({ eventId }: { eventId?: string }) {
+  const position = useEventListPosition()
+  return (
+    <EventResults
+      key={eventId === undefined ? 'list' : 'detail-' + eventId}
+      eventId={eventId}
+      position={position}
+    />
+  )
+}
+
+function EventResults({ eventId, position }: {
+  eventId?: string
+  position: ReturnType<typeof useEventListPosition>
+}) {
+  const { selectedId, setSelectedId, status, setStatus, cursors, setCursors } = position
+  const standalone = eventId !== undefined
+  const [revision, setRevision] = useState(0)
+  const [missing, setMissing] = useState(false)
+  const [requestId, setRequestId] = useState('')
+  const [events, setEvents] = useState<EventDetail[]>([])
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState(false)
   const [nextCursor, setNextCursor] = useState('')
   const page = cursors.length
   const cursor = cursors[page - 1]
@@ -270,15 +333,29 @@ export function EventExplorer() {
     async function loadEvents() {
       setLoading(true)
       setError(false)
+      setMissing(false)
+      setRequestId('')
       try {
-        const params = new URLSearchParams({ limit: '6' })
-        if (status) params.set('status', status)
-        if (cursor) params.set('cursor', cursor)
-        const response = await api('/v1/events?' + params, {
+        if (standalone && !/^[a-zA-Z0-9_-]{1,128}$/.test(eventId)) {
+          setMissing(true)
+          return
+        }
+        const path = standalone ? '/v1/events/' + eventId : eventListPath(status, cursor)
+        const response = await api(path, {
           signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]),
         })
-        if (!response.ok) throw Error()
-        const records: EventSummary[] = await response.json()
+        if (controller.signal.aborted) return
+        if (!response.ok) {
+          setRequestId(response.headers.get('X-Request-ID') ?? '')
+          if (standalone && response.status === 404) {
+            setMissing(true)
+            return
+          }
+          throw Error()
+        }
+        const result = await response.json()
+        if (standalone && result.event_id !== eventId) throw Error()
+        const records: EventSummary[] = standalone ? [result] : result
         if (controller.signal.aborted) return
         setEvents(records.map(fromApi))
         setNextCursor(response.headers.get('X-Next-Cursor') ?? '')
@@ -293,7 +370,7 @@ export function EventExplorer() {
       controller.abort()
       previewRequest.current?.abort()
     }
-  }, [cursors, status])
+  }, [cursors, status, eventId, standalone, revision])
 
   function navigate(history: string[], filter: DeliveryStatus | '' = status) {
     setLoading(true)
@@ -426,7 +503,7 @@ export function EventExplorer() {
               return {
                 ...del,
                 status: 'replay_queued' as const,
-                generation: (del.generation ?? preview.generation) + 1,
+                generation: preview.generation + 1,
                 auditReceipt: {
                   replay_id: receipt.replay_id,
                   reason: receipt.reason,
@@ -438,7 +515,7 @@ export function EventExplorer() {
         }),
       )
 
-      if (status === reviewTarget.delivery.status) navigate([...cursors])
+      if (!standalone && status === reviewTarget.delivery.status) navigate([...cursors])
       setBanner(
         `Replay queued for ${reviewTarget.delivery.destination} · ${receipt.replay_id}`,
       )
@@ -453,7 +530,13 @@ export function EventExplorer() {
     }
   }
 
-  const controls = (
+  const controls = standalone ? (
+    <div className="detail-navigation">
+      <a href="#events">← Back to events</a>
+      {!missing && !error && <button type="button" className="cta" disabled={loading}
+        onClick={() => setRevision(n => n + 1)}>Refresh event</button>}
+    </div>
+  ) : (
     <div className="event-toolbar">
       <div className="event-filters" role="group" aria-label="Filter by delivery status">
         <button type="button" aria-pressed={!status} onClick={() => navigate([''], '')}>
@@ -484,7 +567,7 @@ export function EventExplorer() {
   )
 
   return (
-    <section aria-label="Recent events">
+    <section aria-label={standalone ? "Event details" : "Recent events"}>
       {controls}
       {banner && (
         <div className="replay-banner" role="status" aria-live="polite">
@@ -495,12 +578,20 @@ export function EventExplorer() {
         </div>
       )}
       {loading ? (
-        <div className="event-placeholder" aria-hidden="true" />
+        standalone ? <p role="status">Loading event details…</p>
+          : <div className="event-placeholder" aria-hidden="true" />
+      ) : missing ? (
+        <div className="card detail-message" role="status">
+          <h2>Event not found</h2>
+          <p>Check the event ID or return to the events in this workspace.</p>
+          {requestId && <small>Request ID {requestId}</small>}
+        </div>
       ) : error ? (
-        <div className="card connection" role="alert">
-          <h2>Events unavailable</h2>
+        <div className="card detail-message" role="alert">
+          <h2>{standalone ? 'Event unavailable' : 'Events unavailable'}</h2>
           <p>Check the API and database connection, then retry this page.</p>
-          <button className="cta" onClick={() => navigate([...cursors])}>Try again</button>
+          {requestId && <small>Request ID {requestId}</small>}
+          <button className="cta" onClick={() => setRevision(n => n + 1)}>Try again</button>
         </div>
       ) : !selected ? (
         <div className="card connection" role="status">
@@ -525,7 +616,7 @@ export function EventExplorer() {
         </div>
       ) : (
         <>
-          <div className="event-options" role="group" aria-label="Select an event">
+          {!standalone && <div className="event-options" role="group" aria-label="Select an event">
             {events.map((event) => {
               const delivered = event.deliveries.filter(
                 (d) => d.status === 'delivered',
@@ -557,11 +648,12 @@ export function EventExplorer() {
                 </button>
               )
             })}
-          </div>
+          </div>}
           <div ref={detailsRef} className="event-details">
             <EventCard
               key={selected.id}
               event={selected}
+              standalone={standalone}
               onReviewReplay={openReviewReplay}
             />
           </div>
