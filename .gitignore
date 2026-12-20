@@ -24,9 +24,9 @@ dist/
 *.tsbuildinfo
 
 # Logs and OS / Office temp files
-/tmp/mongo-day78/
-/tmp/pytest-*/
-/tmp/verify-intake*
+# Workspace scratch files, caches and generated previews
+/tmp/*
+!/tmp/.gitignore
 *.log
 ~$*
 .DS_Store
