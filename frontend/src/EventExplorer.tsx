@@ -1,15 +1,14 @@
 import { useEffect, useRef, useState } from 'react'
-import {
-  fixtureEvents,
-  deliveryStatusLabels,
-  type EventSummary,
-} from './fixtures/events'
-import sampleEvent from './fixtures/day3-event.json'
+import { deliveryStatusLabels, type EventSummary } from './events'
 import { api } from './api'
 
-type SampleDelivery = (typeof sampleEvent.deliveries)[number]
-type AttemptRecord = Omit<SampleDelivery['attempts'][number], 'duration_ms'> & {
+type AttemptRecord = {
+  id: string
+  outcome: string
+  http_status: number | null
   duration_ms: number | null
+  attempted_at: string
+  summary: string
   retryAt?: string | null
   number?: number
 }
@@ -18,14 +17,20 @@ type AuditReceipt = {
   reason: string
   queued_at: string
 }
-type DeliveryRecord = Omit<SampleDelivery, 'attempts'> & {
+type DeliveryRecord = {
+  id: string
+  destination: string
+  status: string
   operationKey?: string
   version?: number
   generation?: number
   auditReceipt?: AuditReceipt
   attempts: AttemptRecord[]
 }
-type EventDetail = Omit<typeof sampleEvent, 'deliveries'> & {
+type EventDetail = {
+  id: string
+  event_type: string
+  source: string
   received_at: string
   externalId?: string
   deliveries: DeliveryRecord[]
@@ -50,8 +55,7 @@ interface ReplayReceipt {
   queued_at: string
 }
 
-// Keep the original shared JSON fixture and the draft API records independently testable.
-function fromDraft(event: EventSummary): EventDetail {
+function fromApi(event: EventSummary): EventDetail {
   return {
     id: event.event_id,
     externalId: event.external_event_id,
@@ -78,8 +82,6 @@ function fromDraft(event: EventSummary): EventDetail {
     })),
   }
 }
-
-const initialEvents: EventDetail[] = [sampleEvent, ...fixtureEvents.map(fromDraft)]
 
 const deliveryLabels: Record<string, string> = {
   ...deliveryStatusLabels,
@@ -147,7 +149,6 @@ function EventCard({
       </div>
       {event.deliveries.map((delivery) => {
         const canReview =
-          event.id !== sampleEvent.id &&
           (delivery.status === 'rejected' || delivery.status === 'outcome_unknown')
         return (
           <details className="delivery" key={delivery.id} open={canReview || Boolean(delivery.auditReceipt)}>
@@ -220,33 +221,37 @@ function EventCard({
 }
 
 export function EventExplorer() {
-  const [events, setEvents] = useState<EventDetail[]>(initialEvents)
-  const [selectedId, setSelectedId] = useState<string>(fixtureEvents[0].event_id)
-  const [exampleState, setExampleState] = useState('Loading API example…')
+  const [events, setEvents] = useState<EventDetail[]>([])
+  const [selectedId, setSelectedId] = useState('')
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState(false)
+  const [refresh, setRefresh] = useState(0)
   const previewRequest = useRef<AbortController | null>(null)
 
   useEffect(() => {
     const controller = new AbortController()
-    async function loadExample() {
+    async function loadEvents() {
+      setLoading(true)
+      setError(false)
       try {
-        const response = await api('/v1/draft/examples', {
-          signal: AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]),
+        const response = await api('/v1/events', {
+          signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]),
         })
         if (!response.ok) throw Error()
-        const example = fromDraft((await response.json()).event)
-        if (controller.signal.aborted) return
-        setEvents((current) => current.map((e) => e.id === example.id ? example : e))
-        setExampleState(`API example loaded · ${example.id}. Other events are local samples.`)
+        const records: EventSummary[] = await response.json()
+        if (!controller.signal.aborted) setEvents(records.map(fromApi))
       } catch {
-        if (!controller.signal.aborted) setExampleState('API example unavailable. Showing local samples.')
+        if (!controller.signal.aborted) setError(true)
+      } finally {
+        if (!controller.signal.aborted) setLoading(false)
       }
     }
-    void loadExample()
+    void loadEvents()
     return () => {
       controller.abort()
       previewRequest.current?.abort()
     }
-  }, [])
+  }, [refresh])
   const [reviewTarget, setReviewTarget] = useState<{
     event: EventDetail
     delivery: DeliveryRecord
@@ -395,9 +400,31 @@ export function EventExplorer() {
     }
   }
 
+  const reload = (
+    <button className="cta" disabled={loading} onClick={() => setRefresh(n => n + 1)}>
+      {error ? 'Try again' : 'Refresh'}
+    </button>
+  )
+  if (loading || error || !selected) {
+    return (
+      <section className="card connection" aria-live="polite">
+        <div className="card-heading">
+          <div>
+            <h2>{loading ? 'Loading events?' : error ? 'Events unavailable' : 'No events yet'}</h2>
+            <p>{loading ? 'Checking your workspace.' : error
+              ? 'Check the API and database connection, then try again.'
+              : 'Accepted webhooks will appear here once you connect a source.'}</p>
+          </div>
+          {reload}
+        </div>
+        {!error && !loading && <a className="jump" href="#sources">View sources</a>}
+      </section>
+    )
+  }
+
   return (
-    <section aria-label="Sample events">
-      <p role="status">{exampleState}</p>
+    <section aria-label="Recent events">
+      <div className="split"><p>Latest {events.length} events</p>{reload}</div>
       {banner && (
         <div className="replay-banner" role="status" aria-live="polite">
           <span>{banner}</span>
@@ -422,7 +449,7 @@ export function EventExplorer() {
               <strong>{event.event_type}</strong>
               <code>{event.id}</code>
               <span className={issue?.status ?? 'delivered'}>
-                {issue ? deliveryLabels[issue.status] ?? issue.status : 'Delivered'} ·{' '}
+                {!event.deliveries.length ? 'No deliveries' : issue ? deliveryLabels[issue.status] ?? issue.status : 'Delivered'} ·{' '}
                 {delivered}/{event.deliveries.length}
               </span>
             </button>
