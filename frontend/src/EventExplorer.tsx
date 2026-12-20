@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { deliveryStatusLabels, type EventSummary } from './events'
+import { deliveryStatusLabels, type DeliveryStatus, type EventSummary } from './events'
 import { api } from './api'
 
 type AttemptRecord = {
@@ -20,7 +20,7 @@ type AuditReceipt = {
 type DeliveryRecord = {
   id: string
   destination: string
-  status: string
+  status: DeliveryStatus
   operationKey?: string
   version?: number
   generation?: number
@@ -83,11 +83,6 @@ function fromApi(event: EventSummary): EventDetail {
       })),
     })),
   }
-}
-
-const deliveryLabels: Record<string, string> = {
-  ...deliveryStatusLabels,
-  queued: 'Queued',
 }
 
 const attemptLabels: Record<string, string> = {
@@ -168,7 +163,7 @@ function EventCard({
             {event.receipt.destinations.map((target) => (
               <li key={target.delivery_id}>
                 <strong>{target.name}</strong>
-                <span>{deliveryLabels[target.status]}</span>
+                <span>{deliveryStatusLabels[target.status]}</span>
                 <code>{target.delivery_id}</code>
               </li>
             ))}
@@ -183,7 +178,7 @@ function EventCard({
             <summary>
               <strong>{delivery.destination}</strong>
               <span className={`delivery-status ${delivery.status}`}>
-                {deliveryLabels[delivery.status] ?? delivery.status}
+                {deliveryStatusLabels[delivery.status] ?? delivery.status}
               </span>
             </summary>
             {delivery.operationKey && (
@@ -248,12 +243,26 @@ function EventCard({
   )
 }
 
+const eventFilters = Object.keys(deliveryStatusLabels) as DeliveryStatus[]
+// A queued sibling must never hide a rejection or an uncertain outcome.
+const statusPriority: DeliveryStatus[] = [
+  'outcome_unknown', 'rejected', 'replay_queued', 'pending', 'queued', 'delivered',
+]
+const eventDate = new Intl.DateTimeFormat('en-GB', {
+  timeZone: 'UTC', day: 'numeric', month: 'short', year: 'numeric',
+})
+
 export function EventExplorer() {
   const [events, setEvents] = useState<EventDetail[]>([])
   const [selectedId, setSelectedId] = useState('')
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState(false)
-  const [refresh, setRefresh] = useState(0)
+  const [status, setStatus] = useState<DeliveryStatus | ''>('')
+  const [cursors, setCursors] = useState([''])
+  const [nextCursor, setNextCursor] = useState('')
+  const page = cursors.length
+  const cursor = cursors[page - 1]
+  const detailsRef = useRef<HTMLDivElement>(null)
   const previewRequest = useRef<AbortController | null>(null)
 
   useEffect(() => {
@@ -262,12 +271,17 @@ export function EventExplorer() {
       setLoading(true)
       setError(false)
       try {
-        const response = await api('/v1/events', {
+        const params = new URLSearchParams({ limit: '6' })
+        if (status) params.set('status', status)
+        if (cursor) params.set('cursor', cursor)
+        const response = await api('/v1/events?' + params, {
           signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]),
         })
         if (!response.ok) throw Error()
         const records: EventSummary[] = await response.json()
-        if (!controller.signal.aborted) setEvents(records.map(fromApi))
+        if (controller.signal.aborted) return
+        setEvents(records.map(fromApi))
+        setNextCursor(response.headers.get('X-Next-Cursor') ?? '')
       } catch {
         if (!controller.signal.aborted) setError(true)
       } finally {
@@ -279,7 +293,17 @@ export function EventExplorer() {
       controller.abort()
       previewRequest.current?.abort()
     }
-  }, [refresh])
+  }, [cursors, status])
+
+  function navigate(history: string[], filter: DeliveryStatus | '' = status) {
+    setLoading(true)
+    setError(false)
+    setNextCursor('')
+    setSelectedId('')
+    setStatus(filter)
+    setCursors(history)
+  }
+
   const [reviewTarget, setReviewTarget] = useState<{
     event: EventDetail
     delivery: DeliveryRecord
@@ -401,7 +425,7 @@ export function EventExplorer() {
               if (del.id !== reviewTarget.delivery.id) return del
               return {
                 ...del,
-                status: 'replay_queued',
+                status: 'replay_queued' as const,
                 generation: (del.generation ?? preview.generation) + 1,
                 auditReceipt: {
                   replay_id: receipt.replay_id,
@@ -414,6 +438,7 @@ export function EventExplorer() {
         }),
       )
 
+      if (status === reviewTarget.delivery.status) navigate([...cursors])
       setBanner(
         `Replay queued for ${reviewTarget.delivery.destination} · ${receipt.replay_id}`,
       )
@@ -428,31 +453,39 @@ export function EventExplorer() {
     }
   }
 
-  const reload = (
-    <button className="cta" disabled={loading} onClick={() => setRefresh(n => n + 1)}>
-      {error ? 'Try again' : 'Refresh'}
-    </button>
-  )
-  if (loading || error || !selected) {
-    return (
-      <section className="card connection" aria-live="polite">
-        <div className="card-heading">
-          <div>
-            <h2>{loading ? 'Loading events...' : error ? 'Events unavailable' : 'No events yet'}</h2>
-            <p>{loading ? 'Checking your workspace.' : error
-              ? 'Check the API and database connection, then try again.'
-              : 'Accepted webhooks will appear here once you connect a source.'}</p>
-          </div>
-          {reload}
+  const controls = (
+    <div className="event-toolbar">
+      <div className="event-filters" role="group" aria-label="Filter by delivery status">
+        <button type="button" aria-pressed={!status} onClick={() => navigate([''], '')}>
+          All statuses
+        </button>
+        {eventFilters.map((filter) => (
+          <button key={filter} type="button" aria-pressed={status === filter}
+            onClick={() => navigate([''], filter)}>
+            {deliveryStatusLabels[filter]}
+          </button>
+        ))}
+      </div>
+      <div className="event-paging">
+        <p role="status">
+          Page {page} · {loading ? 'Loading events…' : error ? 'Request failed'
+            : events.length + (events.length === 1 ? ' event' : ' events')}
+        </p>
+        <div role="group" aria-label="Event pages">
+          <button className="cta" disabled={loading || page === 1}
+            onClick={() => navigate(cursors.slice(0, -1))}>Newer</button>
+          <button className="cta" disabled={loading || !nextCursor}
+            onClick={() => navigate([...cursors, nextCursor])}>Older</button>
+          <button className="cta" disabled={loading}
+            onClick={() => navigate([''])}>{page > 1 ? 'Latest' : 'Refresh'}</button>
         </div>
-        {!error && !loading && <a className="jump" href="#sources">View sources</a>}
-      </section>
-    )
-  }
+      </div>
+    </div>
+  )
 
   return (
     <section aria-label="Recent events">
-      <div className="split"><p>Latest {events.length} events</p>{reload}</div>
+      {controls}
       {banner && (
         <div className="replay-banner" role="status" aria-live="polite">
           <span>{banner}</span>
@@ -461,34 +494,79 @@ export function EventExplorer() {
           </button>
         </div>
       )}
-      <div className="event-options" role="group" aria-label="Select an event">
-        {events.map((event) => {
-          const delivered = event.deliveries.filter(
-            (d) => d.status === 'delivered',
-          ).length
-          const issue = event.deliveries.find((d) => d.status !== 'delivered')
-          return (
-            <button
-              type="button"
-              key={event.id}
-              aria-pressed={selected.id === event.id}
-              onClick={() => setSelectedId(event.id)}
-            >
-              <strong>{event.event_type}</strong>
-              <code>{event.id}</code>
-              <span className={issue?.status ?? 'delivered'}>
-                {!event.deliveries.length ? 'No deliveries' : issue ? deliveryLabels[issue.status] ?? issue.status : 'Delivered'} ·{' '}
-                {delivered}/{event.deliveries.length}
-              </span>
-            </button>
-          )
-        })}
-      </div>
-      <EventCard
-        key={selected.id}
-        event={selected}
-        onReviewReplay={openReviewReplay}
-      />
+      {loading ? (
+        <div className="event-placeholder" aria-hidden="true" />
+      ) : error ? (
+        <div className="card connection" role="alert">
+          <h2>Events unavailable</h2>
+          <p>Check the API and database connection, then retry this page.</p>
+          <button className="cta" onClick={() => navigate([...cursors])}>Try again</button>
+        </div>
+      ) : !selected ? (
+        <div className="card connection" role="status">
+          {page > 1 ? (
+            <>
+              <h2>No older events</h2>
+              <p>Delivery statuses may have changed. Choose Newer or Latest to return.</p>
+            </>
+          ) : status ? (
+            <>
+              <h2>No matching events</h2>
+              <p>No deliveries currently have the status “{deliveryStatusLabels[status]}”.</p>
+              <button className="cta" onClick={() => navigate([''], '')}>Clear filter</button>
+            </>
+          ) : (
+            <>
+              <h2>No events yet</h2>
+              <p>Accepted webhooks appear here once you connect a source.</p>
+              <a className="jump" href="#sources">View sources</a>
+            </>
+          )}
+        </div>
+      ) : (
+        <>
+          <div className="event-options" role="group" aria-label="Select an event">
+            {events.map((event) => {
+              const delivered = event.deliveries.filter(
+                (d) => d.status === 'delivered',
+              ).length
+              const summary = status || statusPriority.find((value) =>
+                event.deliveries.some((d) => d.status === value),
+              )
+              const received = new Date(event.received_at)
+              return (
+                <button
+                  type="button"
+                  key={event.id}
+                  aria-pressed={selected.id === event.id}
+                  onClick={() => {
+                    setSelectedId(event.id)
+                    detailsRef.current?.scrollIntoView({ block: 'start' })
+                  }}
+                >
+                  <strong>{event.event_type}</strong>
+                  <time dateTime={event.received_at}>
+                    {eventDate.format(received)} · {utcClock.format(received)} UTC
+                  </time>
+                  <code title={event.id}>{event.id}</code>
+                  <span className={summary}>
+                    {summary
+                      ? deliveryStatusLabels[summary] + ' · ' + delivered + '/' + event.deliveries.length + ' delivered'
+                      : 'No deliveries'}
+                  </span>
+                </button>
+              )
+            })}
+          </div>
+          <div ref={detailsRef} className="event-details">
+            <EventCard
+              key={selected.id}
+              event={selected}
+              onReviewReplay={openReviewReplay}
+            />
+          </div>
+        </>
+      )}
 
       <dialog
         ref={dialogRef}

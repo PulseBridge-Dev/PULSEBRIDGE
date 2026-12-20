@@ -54,7 +54,7 @@ Set `PULSEBRIDGE_API_TARGET=http://127.0.0.1:8000` in `frontend/.env` and `FRONT
 
 FastAPI allows the configured origin and, for loopback development, its localhost or 127.0.0.1 equivalent on the same port. The browser sends all workspace requests through the Vite proxy. Keep signing keys and the Atlas connection string on the server.
 
-Overview checks MongoDB readiness. Events reads the latest 50 events and their deliveries. Sources lists the configured project?s sources and destinations. Replay preview and queueing use persisted delivery records.
+Overview checks MongoDB readiness. Events shows six events per page, with delivery status filters and links to earlier pages. See the [Day 9 plan and checks](docs/DAY_09_EVENT_HISTORY.md). Sources lists the configured project's sources and destinations. Replay preview and queueing use persisted delivery records.
 
 Open the [workspace](http://127.0.0.1:5173/#overview) and select **Check connection**. The status should show **Database connected**. Stop FastAPI and check again to see **Connection unavailable**, then restart FastAPI and retry.
 
@@ -96,7 +96,7 @@ backend/.venv/Scripts/python.exe -m pytest backend/tests -v
 The API reads the configured database and never seeds data at startup. The workspace starts empty and restores saved dashboard settings on restart. The old demo project is excluded and its documents are left intact. No database, project or source is selected from the browser. The workspace is intended for local use until authentication and membership checks are implemented.
 
 - `GET /healthz` checks process liveness. `GET /readyz` pings the configured MongoDB database.
-- `GET /v1/events` returns the newest 50 events for the configured project, with delivery attempts and no payload bytes.
+- `GET /v1/events` returns events for the configured project with delivery attempts and no payload bytes. Use `limit` (1–100, default 50) and optional `status` to match any delivery. Pass the `X-Next-Cursor` header value as `cursor` for the next older page with the same filter.
 - `GET /v1/sources` returns source and destination names and status without signing credentials.
 - `POST /v1/events/{endpoint_id}` accepts signed JSON for the active source. The two delivery replay endpoints use the selected project and delivery ID.
 

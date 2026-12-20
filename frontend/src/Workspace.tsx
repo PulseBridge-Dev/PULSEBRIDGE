@@ -84,7 +84,7 @@ export function Workspace({ page }: { page: string }) {
             ? 'Check the database connection and inspect recent deliveries.'
             : sources
               ? 'Connect a sending application and choose where its events go.'
-              : 'Select a destination to inspect its delivery attempts.'}
+              : 'Filter by delivery status. Select an event to see every destination and attempt.'}
         </p>
         {overview ? (
           <section

@@ -639,9 +639,67 @@ summary {
   }
 }
 
+.event-details {
+  scroll-margin-top: 100px;
+}
+@media (max-width: 640px) {
+  .event-details { scroll-margin-top: 186px; }
+}
+.event-toolbar {
+  margin-block: 12px 16px;
+}
+.event-filters,
+.event-paging,
+.event-paging [role='group'] {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.event-filters {
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 12px;
+  margin-bottom: 12px;
+}
+.event-toolbar button {
+  min-height: 44px;
+  padding: 8px 12px;
+  font-size: 14px;
+}
+.event-filters button {
+  border: 1px solid transparent;
+  background: transparent;
+  border-radius: 12px;
+  color: var(--muted);
+  font-weight: 650;
+}
+.event-filters button:hover {
+  background: var(--surface-hover);
+  color: var(--foreground);
+}
+.event-filters button[aria-pressed='true'] {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: var(--accent-wash);
+}
+.event-paging {
+  justify-content: space-between;
+  font-variant-numeric: tabular-nums;
+  font-size: 14px;
+}
+.event-paging button:disabled {
+  opacity: .5;
+  cursor: default;
+  background: var(--surface);
+}
+.event-placeholder {
+  min-height: 140px;
+  border-radius: 14px;
+  background: var(--surface);
+}
 .event-options {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(195px, 100%), 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 10px;
   margin-bottom: 20px;
 }
@@ -663,8 +721,23 @@ summary {
   background: var(--accent-wash);
   border-color: var(--accent);
 }
+@media (max-width: 900px) {
+  .event-options { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 600px) {
+  .event-options { grid-template-columns: 1fr; }
+  .event-toolbar button { padding-inline: 9px; }
+}
+.event-options time,
 .event-options code {
+  font-size: 12px;
   color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.event-options code {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 .event-options span {
   font-size: 13px;
