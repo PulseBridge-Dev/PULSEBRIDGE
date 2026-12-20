@@ -35,7 +35,16 @@ export interface DeliverySummary {
   attempts: AttemptSummary[]
 }
 
+export interface IntakeReceipt {
+  event_id: string
+  external_event_id: string
+  accepted_at: string
+  status: 'accepted'
+  destinations: { delivery_id: string; name: string; status: 'queued' }[]
+}
+
 export interface EventSummary {
+  receipt?: IntakeReceipt | null
   event_id: string
   external_event_id: string
   event_type: string

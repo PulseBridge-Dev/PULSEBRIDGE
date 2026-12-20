@@ -28,6 +28,7 @@ type DeliveryRecord = {
   attempts: AttemptRecord[]
 }
 type EventDetail = {
+  receipt: EventSummary['receipt']
   id: string
   event_type: string
   source: string
@@ -58,6 +59,7 @@ interface ReplayReceipt {
 function fromApi(event: EventSummary): EventDetail {
   return {
     id: event.event_id,
+    receipt: event.receipt,
     externalId: event.external_event_id,
     event_type: event.event_type,
     received_at: event.received_at,
@@ -147,6 +149,32 @@ function EventCard({
           {delivered} of {event.deliveries.length} delivered
         </span>
       </div>
+      {event.receipt && (
+        <details className="intake-receipt">
+          <summary>
+            <strong>Intake receipt</strong>
+            <span>Accepted</span>
+          </summary>
+          <dl>
+            <dt>Event ID</dt><dd><code>{event.receipt.event_id}</code></dd>
+            <dt>Sender ID</dt><dd><code>{event.receipt.external_event_id}</code></dd>
+            <dt>Accepted</dt>
+            <dd><time dateTime={event.receipt.accepted_at}>
+              {new Date(event.receipt.accepted_at).toISOString().replace('T', ' ').replace('Z', ' UTC')}
+            </time></dd>
+          </dl>
+          <p>Queued at acceptance. Current delivery results appear below.</p>
+          <ul>
+            {event.receipt.destinations.map((target) => (
+              <li key={target.delivery_id}>
+                <strong>{target.name}</strong>
+                <span>{deliveryLabels[target.status]}</span>
+                <code>{target.delivery_id}</code>
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
       {event.deliveries.map((delivery) => {
         const canReview =
           (delivery.status === 'rejected' || delivery.status === 'outcome_unknown')
@@ -410,7 +438,7 @@ export function EventExplorer() {
       <section className="card connection" aria-live="polite">
         <div className="card-heading">
           <div>
-            <h2>{loading ? 'Loading events?' : error ? 'Events unavailable' : 'No events yet'}</h2>
+            <h2>{loading ? 'Loading events...' : error ? 'Events unavailable' : 'No events yet'}</h2>
             <p>{loading ? 'Checking your workspace.' : error
               ? 'Check the API and database connection, then try again.'
               : 'Accepted webhooks will appear here once you connect a source.'}</p>

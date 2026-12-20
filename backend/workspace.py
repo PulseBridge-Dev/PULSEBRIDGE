@@ -90,7 +90,7 @@ async def recent_events(request: Request):
     events = await db.events.find(
         {"project_id": project},
         {"event_id": 1, "external_event_id": 1, "event_type": 1, "source_id": 1,
-         "source_name": 1, "created_at": 1},
+         "source_name": 1, "created_at": 1, "receipt": 1},
     ).sort([("created_at", -1), ("_id", -1)]).limit(50).to_list(length=50)
     grouped = {e["event_id"]: [] for e in events}
     if grouped:

@@ -105,6 +105,14 @@ def test_atomic_retry_restart_and_scope(storage):
             and duplicate["accepted_at"] == receipt["accepted_at"]
         )
         assert duplicate["event_id"] == receipt["event_id"]
+        original = client.get("/v1/events").json()[0]["receipt"]
+        assert original == {k: v for k, v in receipt.items() if k not in ("duplicate", "request_id")}
+        db.deliveries.update_one({"_id": receipt["destinations"][0]["delivery_id"]},
+                                 {"$set": {"status": "delivered"}})
+        history = client.get("/v1/events").json()[0]
+        assert history["receipt"] == original
+        assert any(d["status"] == "delivered" for d in history["deliveries"])
+        assert "payload_encrypted" not in history
         import hmac
 
         changed = raw + b" "
