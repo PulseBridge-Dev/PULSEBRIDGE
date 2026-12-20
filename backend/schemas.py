@@ -4,6 +4,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 DeliveryStatus = Literal[
+    "queued",
     "pending",
     "delivered",
     "rejected",

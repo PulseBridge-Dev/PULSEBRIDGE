@@ -151,6 +151,10 @@ def test_mongo_configuration_and_ping_errors_omit_secrets(
     with pytest.raises(mongo_db_module.MongoConfigurationError):
         mongo_db_module.load_mongo_settings(env_path=empty_env)
 
+    secret = "mongodb+srv://test:placeholder@example.invalid"
+    monkeypatch.setenv("MONGODB_URI", secret)
+    assert secret not in repr(mongo_db_module.load_mongo_settings(env_path=empty_env))
+
     ok_client = _FakeAsyncMongoClient(should_fail=False)
     asyncio.run(mongo_db_module.ping_database(ok_client))  # type: ignore[arg-type]
     assert ok_client.admin.ping_calls == 1

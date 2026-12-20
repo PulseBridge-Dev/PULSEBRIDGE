@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -24,7 +24,7 @@ class MongoConnectionError(RuntimeError):
 
 @dataclass(frozen=True)
 class MongoSettings:
-    uri: str
+    uri: str = field(repr=False)
     database: str
 
 
@@ -60,19 +60,19 @@ def create_mongo_client(uri: str) -> AsyncMongoClient:
             serverSelectionTimeoutMS=5000,
             connectTimeoutMS=5000,
         )
-    except PyMongoError as exc:
+    except PyMongoError:
         raise MongoConnectionError(
             "Could not initialize MongoDB Atlas client. Check MONGODB_URI and network access."
-        ) from exc
+        ) from None
 
 
 async def ping_database(client: AsyncMongoClient) -> None:
     try:
         await client.admin.command("ping")
-    except PyMongoError as exc:
+    except PyMongoError:
         raise MongoConnectionError(
             "Could not connect to MongoDB Atlas (ping failed). Check network access and credentials."
-        ) from exc
+        ) from None
 
 
 async def ensure_indexes(db: AsyncDatabase) -> dict[str, list[str]]:
