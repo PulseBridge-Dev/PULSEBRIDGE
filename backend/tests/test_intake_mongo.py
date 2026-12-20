@@ -329,3 +329,71 @@ def test_source_listing_excludes_foreign_routes_and_secrets(storage):
         }
         assert rows["src_checkout"]["configured"]
         assert len(rows["other"]["destinations"]) == 3
+
+
+def test_event_pages_stable_with_equal_timestamps_and_new_inserts(storage, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+
+    monkeypatch.setenv("FRONTEND_URL", "http://localhost:5173")
+    db, key, _ = storage
+    with TestClient(create_app()) as client:
+        for i in range(7):
+            raw, headers = signed_sample(f"page_{i}", key)
+            assert client.post(URL, content=raw, headers=headers).status_code == 202
+        stamp = datetime(2026, 1, 1, tzinfo=timezone.utc)
+        db.events.update_many({}, {"$set": {"created_at": stamp}})
+        ordered = sorted(db.events.distinct("event_id"), reverse=True)
+        first = client.get(
+            "/v1/events?limit=3&project_id=proj_integration",
+            headers={"Origin": "http://localhost:5173"},
+        )
+        assert "x-next-cursor" in first.headers["access-control-expose-headers"].lower()
+        assert [e["event_id"] for e in first.json()] == ordered[:3]
+        assert first.headers["cache-control"] == "no-store"
+        cursor = first.headers["x-next-cursor"]
+        raw, headers = signed_sample("later", key)
+        assert client.post(URL, content=raw, headers=headers).status_code == 202
+        db.events.update_one({"external_event_id": "later"},
+                             {"$set": {"created_at": stamp + timedelta(seconds=1)}})
+        seen = ordered[:3]
+        for size in (3, 1):
+            page = client.get("/v1/events", params={"limit": 3, "cursor": cursor})
+            assert page.status_code == 200
+            assert len(page.json()) == size
+            seen.extend(e["event_id"] for e in page.json())
+            cursor = page.headers.get("x-next-cursor")
+        assert cursor is None and seen == ordered
+        assert client.get("/v1/events").json()[0]["external_event_id"] == "later"
+        for params in ({"status": "broken"}, {"limit": 0}, {"limit": 101}):
+            assert client.get("/v1/events", params=params).status_code == 422
+        for token in ("bad", "", "[]", "!" * 100):
+            invalid = client.get("/v1/events", params={"cursor": token})
+            assert invalid.status_code == 400
+            assert invalid.json()["error"]["request_id"] == invalid.headers["x-request-id"]
+        assert client.get("/v1/events?project_id=other").status_code == 403
+
+
+def test_event_status_filters_before_paging_and_keeps_siblings(storage):
+    db, key, _ = storage
+    with TestClient(create_app()) as client:
+        ids = []
+        for i in range(4):
+            raw, headers = signed_sample(f"status_{i}", key)
+            ids.append(client.post(URL, content=raw, headers=headers).json()["event_id"])
+        db.deliveries.update_many(
+            {"event_id": {"$in": ids[:2]}, "endpoint_id": {"$in": ROUTES[:2]}},
+            {"$set": {"status": "rejected"}},
+        )
+        db.deliveries.update_one({"event_id": ids[3]}, {"$set": {"project_id": "foreign", "status": "rejected"}})
+        params = {"limit": 1, "status": "rejected"}
+        first = client.get("/v1/events", params=params)
+        assert len(first.json()) == 1
+        assert len(first.json()[0]["deliveries"]) == 3
+        cursor = first.headers["x-next-cursor"]
+        second = client.get("/v1/events", params={**params, "cursor": cursor})
+        assert "x-next-cursor" not in second.headers
+        assert {first.json()[0]["event_id"], second.json()[0]["event_id"]} == set(ids[:2])
+        assert client.get("/v1/events?status=delivered").json() == []
+        assert client.get("/v1/events", params={"cursor": cursor, "status": "queued"}).status_code == 400
+        client.app.state.project = "foreign"
+        assert client.get("/v1/events", params={**params, "cursor": cursor}).status_code == 400
