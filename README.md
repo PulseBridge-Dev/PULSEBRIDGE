@@ -30,9 +30,9 @@ automate recovery, and provide AI-powered incident analysis.
 - Rudranilkesh
 - Debdoot Dutta (@Debdoot20)
 
-## Run Day 1 locally
+## Run with MongoDB Atlas
 
-Use Node 22.12 or later and Python 3.13. Run the following from the repository root in two PowerShell terminals. Docker and application credentials are unnecessary for this local scaffold.
+Use Node 22.12 or later and Python 3.13. Run the following from the repository root in two PowerShell terminals. Set MONGODB_URI and MONGODB_DATABASE in the ignored backend/.env before starting. Startup requires a working MongoDB connection. The API uses the same settings from every launcher.
 
 In terminal A, install the backend dependencies and start FastAPI.
 
@@ -52,11 +52,11 @@ npm.cmd run dev
 
 Set `PULSEBRIDGE_API_TARGET=http://127.0.0.1:8000` in `frontend/.env` and `FRONTEND_URL=http://localhost:5173` in `backend/.env`. Restart both services after changes. Vite forwards `/api/*` to FastAPI without the prefix. The API docs link opens the configured backend directly. Use a public origin without credentials, paths or query parameters.
 
-FastAPI allows the configured origin and, for loopback development, its localhost or 127.0.0.1 equivalent on the same port. The local sample signer also requires a loopback client and the sample header. Run the sandbox below to enable it. Keep webhook secrets on the backend.
+FastAPI allows the configured origin and, for loopback development, its localhost or 127.0.0.1 equivalent on the same port. The browser sends all workspace requests through the Vite proxy. Keep signing keys and the Atlas connection string on the server.
 
-Overview checks health. Events loads the draft event example with local samples as fallback. Replay review and queueing use the backend delivery ID, preview generation and an idempotency key. Sources sends the fixed sample through the server-side signer to the signed intake endpoint.
+Overview checks MongoDB readiness. Events reads the latest 50 events and their deliveries. Sources lists the configured project?s sources and destinations. Replay preview and queueing use persisted delivery records.
 
-Open the [workspace](http://127.0.0.1:5173/#overview) and select **Check connection**. The status should show **API connected**. Stop FastAPI and check again to see **API unavailable**, then restart FastAPI and retry.
+Open the [workspace](http://127.0.0.1:5173/#overview) and select **Check connection**. The status should show **Database connected**. Stop FastAPI and check again to see **Connection unavailable**, then restart FastAPI and retry.
 
 ```powershell
 Invoke-RestMethod http://127.0.0.1:8000/healthz
@@ -91,84 +91,30 @@ backend/.venv/Scripts/python.exe -m pip install -r backend/requirements-dev.txt
 backend/.venv/Scripts/python.exe -m pytest backend/tests -v
 ```
 
-## Try the sample event explorer
+## Workspace configuration
 
-Open [Events](http://127.0.0.1:5173/#events), then inspect **Orders API**, **Team Chat**, and **CRM** for `payment.confirmed`. Orders and Team Chat accepted the event. CRM shows HTTP 429 followed by a timeout, so its final outcome is unknown.
+The API reads the configured database and never seeds data at startup. The workspace starts empty and restores saved dashboard settings on restart. The old demo project is excluded and its documents are left intact. No database, project or source is selected from the browser. The workspace is intended for local use until authentication and membership checks are implemented.
 
-Choose an event to compare the shared sample with three typed fixtures. The additional records show operation keys, configuration versions and retry evidence. Inspect the draft API examples at [GET /v1/draft/examples](http://127.0.0.1:8000/v1/draft/examples).
+- `GET /healthz` checks process liveness. `GET /readyz` pings the configured MongoDB database.
+- `GET /v1/events` returns the newest 50 events for the configured project, with delivery attempts and no payload bytes.
+- `GET /v1/sources` returns source and destination names and status without signing credentials.
+- `POST /v1/events/{endpoint_id}` accepts signed JSON for the active source. The two delivery replay endpoints use the selected project and delivery ID.
 
-The Events page reads [a shared sample event](frontend/src/fixtures/day3-event.json). The backend suite validates it against the [Day 3 models](backend/event_models.py). The Sources page uses the local API. Delivery execution comes later.
+### Connect a real application
 
-## Days 7 and 8 · Signed webhook intake
+1. Open [Sources](http://localhost:5173/#sources) on the computer running the API. Choose **Connect a source**. Enter your project, sending application and one to three public HTTPS receivers. Each source sends every accepted event to its own destinations. Use unique destination names within the project. Only enable retries for a receiver that enforces the Idempotency-Key header.
+2. Save and copy the webhook URL and one-time signing secret. Store the secret on the sending server. Rotation invalidates the previous secret immediately. Never put these credentials in Vite. The URL points to your local API. Hosted senders require a reachable protected API before they can connect.
+3. Your application should POST the exact JSON bytes with a string event_type to the displayed URL. Use a stable X-PB-Event-ID (1–128 ASCII letters, digits, underscores or hyphens), X-PB-Timestamp (Unix seconds) and X-PB-Signature (lowercase HMAC-SHA256 hex over timestamp, dot, event ID, dot and the body bytes). Keep the same ID and bytes on retries and sign again with a fresh timestamp. HTTP 202 means queued.
+4. Review the receiver contract before starting dispatch. The generic worker posts the original JSON with Idempotency-Key and X-PB-Event-ID. It does not translate provider formats or attach arbitrary authorization headers. Use only approved endpoints that accept this contract. Set PB_DELIVERY_HOSTS in the backend environment to a comma-separated list of exact approved hostnames without schemes or paths. Start the worker from the repository root with `backend/.venv/Scripts/python.exe -m backend.worker` only when ready to send pending jobs. Stop it with Ctrl+C.
+5. Refresh Events to inspect delivery attempts. Successful 2xx responses complete the delivery. An eligible 429 schedules another attempt after 60 seconds, then 120 seconds. Ambiguous outcomes require investigation. A confirmed rejection can be reviewed and replayed individually.
 
-Install the development requirements above. To check the sample signature offline, run this from the repository root. It uses a temporary key and needs no server, credentials or database.
+The local API uses PB_PAYLOAD_KEY in backend/.env to encrypt payloads, destination URLs and generated signing secrets. Preserve a secure backup. Losing the key also loses the automatic workspace selection. A fresh installation needs a unique Fernet key before setup. To generate one locally, use `backend/.venv/Scripts/python.exe -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"`. Do not replace an existing key. PB_PROJECT_ID, PB_SOURCE_ID and PB_SIGNING_SECRET are optional for legacy manually configured sources. Leave them unset for dashboard provisioning.
 
-```powershell
-backend/.venv/Scripts/python.exe -m backend.sender --check --event-id payment_42
-```
+Run only one API instance locally. Setup requires the configured loopback origin and a custom header. This is a local development boundary, not user authentication. Do not expose the dashboard or management API to the public internet.
 
-For a durable receipt, use the local sandbox with `mongod.exe` on PATH. Stop any other API on port 8000 first. Run `.\backend\start_local.ps1` in terminal A and start Vite as above in terminal B. This sandbox uses the loopback replica set `pbdev` on port 27047, database `pulsebridge_local_intake` and ignored keys in `backend/.env.intake`. Keep the keys private and stable. The local database process stays running when the API exits.
+### Database verification
 
-Open [Sources](http://127.0.0.1:5173/#sources). Choose **Send signed event**, then **Send again**. Compare the event ID, acceptance time and three delivery IDs. Only the request ID and duplicate flag should change. **New event** creates a fresh sender ID. To retry from PowerShell, copy the command from the page. The fixed sample signer runs only in the local sandbox.
-
-Senders POST JSON up to 256 KiB to `/v1/events/src_checkout`. Set `X-PB-Event-ID` to 1–128 ASCII letters, digits, underscores or hyphens and `X-PB-Timestamp` to Unix seconds within five minutes of the server clock. Sign the timestamp, a dot, the sender ID, a dot and the exact body bytes with HMAC-SHA256. Set `X-PB-Signature` to the lowercase hex digest. Include a string `event_type` such as `payment.confirmed`.
-
-HTTP 202 confirms the event, deliveries and outbox jobs committed together. Queued describes the original receipt. On timeout or 503, retry the same bytes and ID with a fresh timestamp and signature. Reusing an ID with different bytes within the same organization, project and source returns 409. Invalid signatures return 401 before storage.
-
-To run the transaction tests against the running local replica set, set `$env:PB_TEST_MONGO_PORT='27047'` and run the backend suite above. Tests create and drop isolated databases with random names. Without this variable the MongoDB integration tests skip.
-
-A draft replay preview for this fixture would return `eligible: false` and show the operation key with a reason to check the CRM receipt. For a separate, confirmed rejection, a future replay request can pair the preview version with a reason. A successful request will return the new replay ID and the selected delivery ID with status `queued`.
-
-## Day 4 walkthrough
-
-The [product page](http://127.0.0.1:5173/) includes an interactive delivery trace. Choose **Open demo** to use the sandbox or **Workspace** for the local API check. The [design guide](design.md) covers both surfaces. Run the frontend from a checkout containing the sibling `design/` folder so Vite can package the demo.
-
-Open [the static demo](design/index.html) locally in a browser. Expand **Try two recovery scenarios**. The timeout blocks replay. For the confirmed rejection, enter a reason and queue a simulated CRM replay. **Reset demo** restores both incidents, removes added events and replay receipts, and clears filters.
-
-**Join pilot** prepares a public GitHub issue draft for the PulseBridge team. Review the text before posting. Use a project name, webhook source and non-critical test description. Arrange email exchange privately after the team replies.
-
-The [CI workflow](.github/workflows/ci.yml) runs on pushes and pull requests. It builds the React frontend with Node 24, checks the static demo script, and runs the backend suite on Python 3.13.
-
-## Day 6 — MongoDB Atlas setup
-
-PulseBridge uses **MongoDB Atlas** with the asynchronous **PyMongo** driver (`pymongo` + `python-dotenv`) and FastAPI `lifespan` connection management.
-
-### 1. Atlas database user & network access
-1. In MongoDB Atlas, create a **Database User** (SCRAM / password auth) with read/write access to your target database (for example, `pulsebridge`).
-2. Under **Network Access**, add your current IP address (or the restricted CIDR for your dev/staging environment).
-
-### 2. Environment configuration
-Create `backend/.env` from `backend/.env.example` only if it is missing. Keep the URI on the backend. Commit only placeholder values in examples. Never place the URI in a Vite variable or a static asset.
-
-```ini
-MONGODB_URI=mongodb+srv://<username>:<password>@<cluster>.mongodb.net/?appName=PulseBridge
-MONGODB_DATABASE=pulsebridge
-```
-
-For persistent replay data, set both variables on the backend. Without a URI the existing local demo uses temporary in-memory data. With a configured URI, FastAPI connects to Atlas on startup, verifies connectivity with a `ping` command using the MongoDB Stable API (`ServerApi("1")`), ensures indexes, and closes the client on shutdown.
-
-### 3. Install dependencies, initialize indexes, and seed demo data
-Run from the `PULSEBRIDGE` repository root:
-
-```powershell
-backend\.venv\Scripts\python.exe -m pip install -r backend\requirements-dev.txt
-backend\.venv\Scripts\python.exe -m backend.db
-backend\.venv\Scripts\python.exe -m backend.seed
-```
-
-- `python -m backend.db` initializes collections and idempotent indexes (`projects`, `endpoints`, `events`, `deliveries`, `outbox`, `replay_idempotency`, `replay_audits`).
-- `python -m backend.seed` idempotently upserts the `PulseBridge Demo` project, 3 endpoints (`Orders API`, `Team chat`, `CRM sync`), 3 demo events (`evt_104`, `evt_103`, `evt_102`), and 5 demo deliveries using `$setOnInsert` so existing replay state is preserved across repeated runs.
-
-### 4. Collection and index changes
-Use MongoDB Atlas for persistent storage across all environments.
-- Index changes are declared explicitly and idempotently in [backend/db.py](backend/db.py) (`ensure_indexes`).
-- Document shape updates use additive, backward-compatible fields and idempotent upserts/backfills rather than destructive table alterations.
-
-### 5. Run backend tests & start the server
-```powershell
-backend\.venv\Scripts\python.exe -m pytest backend\tests -v
-backend\.venv\Scripts\python.exe -m uvicorn backend.main:app --host 127.0.0.1 --port 8000
-```
+Start with `backend/.venv/Scripts/python.exe -m pytest backend/tests -q`. The integration tests skip unless explicitly enabled. To exercise Atlas, set `$env:PB_TEST_ATLAS='1'` for the test process. Each integration test creates and drops its own randomly named database on the configured cluster. The account needs permission to create and remove those databases. No tests seed the configured workspace.
 
 ## Vision
 
