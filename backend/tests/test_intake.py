@@ -106,10 +106,11 @@ def test_reject_ambiguous_request(client, extra, status):
 
 
 def test_sample_sender_contract(monkeypatch):
-    from backend.sender import signed_sample
+    from backend.sender import signed_body
 
     monkeypatch.setattr(time, "time", lambda: 1800000000)
-    body, headers = signed_sample("payment_42", KEY.decode())
+    body = BODY
+    headers = signed_body("payment_42", KEY.decode(), body)
     for delta in (-300, 300):
         monkeypatch.setattr(time, "time", lambda: 1800000000 + delta)
         assert verify(headers, body, KEY) == "payment_42"
@@ -119,11 +120,15 @@ def test_unconfigured_api_has_no_sample_signer(client):
     assert client.post("/local/sample/order_7").status_code == 404
 
 
-def test_offline_sender_needs_no_keys_or_network(monkeypatch, capsys):
+def test_offline_sender_uses_input_file(monkeypatch, capsys, tmp_path):
     from backend import sender
 
-    monkeypatch.setattr("sys.argv", ["sender", "--check", "--event-id", "check_7"])
-    monkeypatch.setattr(sender, "dotenv_values", lambda *_: pytest.fail("read keys"))
+    path = tmp_path / "input.json"
+    path.write_bytes(BODY)
+    monkeypatch.setattr("sys.argv", ["sender", "--check", "--event-id", "check_7", "--file", str(path)])
+    monkeypatch.setenv("PB_SOURCE_ID", "test_source")
+    monkeypatch.setenv("PB_SIGNING_SECRET", KEY.decode())
+    monkeypatch.setattr(sender, "load_dotenv", lambda *a, **kw: None)
     monkeypatch.setattr(sender.httpx, "post", lambda *a, **kw: pytest.fail("sent"))
     sender.main()
     assert "Signature verified for check_7" in capsys.readouterr().out

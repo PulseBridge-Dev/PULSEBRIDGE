@@ -1,27 +1,20 @@
-"""Send a fixed fictional event to the loopback PulseBridge API."""
-
+"""Sign an operator-supplied JSON file and submit it to the local API."""
 import argparse
 import hmac
-import json
-import secrets
+import os
 import time
 from pathlib import Path
 
 import httpx
-from dotenv import dotenv_values
+from dotenv import load_dotenv
 
-LOCAL_KEYS = Path(__file__).with_name(".env.intake")
-SAMPLE = {
-    "event_type": "payment.confirmed",
-    "data": {"order_id": "ord_9042", "amount_cents": 4900, "currency": "USD"},
-}
+from .intake import IDENTIFIER, LIMIT, verify
 
 
-def signed_sample(event_id: str, secret: str) -> tuple[bytes, dict[str, str]]:
-    raw = json.dumps(SAMPLE, separators=(",", ":")).encode()
+def signed_body(event_id: str, secret: str, raw: bytes) -> dict[str, str]:
     stamp = str(int(time.time()))
     message = f"{stamp}.{event_id}.".encode() + raw
-    return raw, {
+    return {
         "Content-Type": "application/json",
         "X-PB-Event-ID": event_id,
         "X-PB-Timestamp": stamp,
@@ -31,33 +24,33 @@ def signed_sample(event_id: str, secret: str) -> tuple[bytes, dict[str, str]]:
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--event-id", default="payment_demo_001")
-    parser.add_argument(
-        "--check", action="store_true",
-        help="Verify the sample signature offline with a temporary key.",
-    )
+    parser.add_argument("--event-id", required=True)
+    parser.add_argument("--file", type=Path, required=True)
+    parser.add_argument("--check", action="store_true", help="Check the signature without sending.")
     args = parser.parse_args()
-    from .intake import IDENTIFIER, verify
-
-    if not IDENTIFIER.fullmatch(args.event_id):
-        parser.error("Use 1 to 128 letters, digits, underscores or hyphens.")
+    load_dotenv(Path(__file__).with_name(".env"), override=False)
+    source = os.getenv("PB_SOURCE_ID", "")
+    secret = os.getenv("PB_SIGNING_SECRET", "")
+    if not IDENTIFIER.fullmatch(args.event_id) or not IDENTIFIER.fullmatch(source):
+        parser.error("Set PB_SOURCE_ID and use a valid event ID.")
+    if len(secret.encode()) < 32:
+        parser.error("Configure PB_SIGNING_SECRET before signing.")
+    try:
+        with args.file.open("rb") as stream:
+            raw = stream.read(LIMIT + 1)
+    except OSError:
+        parser.error("Unable to read the specified file.")
+    if not 0 < len(raw) <= LIMIT:
+        parser.error("Use a nonempty JSON file of at most 256 KiB.")
+    headers = signed_body(args.event_id, secret, raw)
     if args.check:
-        temporary = secrets.token_urlsafe(32)
-        raw, headers = signed_sample(args.event_id, temporary)
-        verified = verify(headers, raw, temporary.encode())
-        print(f"Signature verified for {verified}. Offline check only. Nothing sent or queued.")
+        verify(headers, raw, secret.encode())
+        print(f"Signature verified for {args.event_id}. Nothing sent or queued.")
         return
-    secret = dotenv_values(LOCAL_KEYS).get("PB_SIGNING_SECRET")
-    if not secret:
-        parser.error("Start python -m backend.local_intake first.")
-    raw, headers = signed_sample(args.event_id, secret)
     try:
         response = httpx.post(
-            "http://127.0.0.1:8000/v1/events/src_checkout",
-            content=raw,
-            headers=headers,
-            timeout=15,
-            trust_env=False,
+            f"http://127.0.0.1:8000/v1/events/{source}",
+            content=raw, headers=headers, timeout=15, trust_env=False,
         )
     except httpx.HTTPError:
         parser.exit(1, "Local API unavailable. Retry with the same event ID.\n")

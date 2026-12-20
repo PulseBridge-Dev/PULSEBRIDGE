@@ -1,4 +1,4 @@
-"""Opt in with PB_TEST_MONGO_PORT pointing to an isolated loopback replica set."""
+"""Run in a disposable database on Atlas or a loopback replica set."""
 
 import os
 import secrets
@@ -10,32 +10,50 @@ from cryptography.fernet import Fernet
 from fastapi.testclient import TestClient
 from pymongo import MongoClient
 
-from backend.intake import ROUTES
+from backend.db import load_mongo_settings
+
+ROUTES = ("ep_a", "ep_b", "ep_c")
 from backend.main import create_app
-from backend.sender import signed_sample
+from backend.sender import signed_body
+
+
+def signed_sample(event_id, key):
+    raw = b'{"event_type":"integration.received"}'
+    return raw, signed_body(event_id, key, raw)
 
 
 @pytest.fixture
 def storage(monkeypatch):
     port = os.getenv("PB_TEST_MONGO_PORT")
-    if not port:
-        pytest.skip("Set PB_TEST_MONGO_PORT to test a local MongoDB replica set")
-    uri = f"mongodb://127.0.0.1:{int(port)}/?directConnection=true"
-    name = "pb_test_" + uuid4().hex
+    if os.getenv("PB_TEST_ATLAS") == "1":
+        uri = load_mongo_settings().uri
+    elif port:
+        uri = f"mongodb://127.0.0.1:{int(port)}/?directConnection=true"
+    else:
+        pytest.skip("Opt in with PB_TEST_ATLAS=1 or PB_TEST_MONGO_PORT")
+    name = "pb_test_" + uuid4().hex[:24]
     key = secrets.token_urlsafe(32)
     cipher = Fernet.generate_key()
     monkeypatch.setenv("MONGODB_URI", uri)
     monkeypatch.setenv("MONGODB_DATABASE", name)
     monkeypatch.setenv("PB_SIGNING_SECRET", key)
     monkeypatch.setenv("PB_PAYLOAD_KEY", cipher.decode())
-    with MongoClient(uri, serverSelectionTimeoutMS=5000) as client:
+    monkeypatch.setenv("PB_PROJECT_ID", "proj_integration")
+    monkeypatch.setenv("PB_SOURCE_ID", "src_checkout")
+    with MongoClient(uri, serverSelectionTimeoutMS=10000) as client:
         db = client[name]
         try:
+            db.projects.insert_one({"_id": "proj_integration", "slug": "integration"})
+            for source in ("src_checkout", "other"):
+                db.sources.insert_one({
+                    "_id": source, "project_id": "proj_integration", "org_id": "org_demo",
+                    "endpoint_ids": list(ROUTES), "status": "active", "name": source,
+                })
             for route in ROUTES:
                 db.endpoints.insert_one(
                     {
                         "_id": route,
-                        "project_id": "proj_pulsebridge_demo",
+                        "project_id": "proj_integration",
                         "name": route,
                         "status": "active",
                     }
@@ -146,3 +164,134 @@ def test_route_failure_and_retry_snapshot(storage):
             assert job["status"] == "pending"
             assert job["payload"]["operation_key"] == delivery["operation_key"]
             assert job["payload"]["event_id"] == first.json()["event_id"]
+
+def test_workspace_isolation_and_replay(storage, monkeypatch):
+    db, key, _ = storage
+    raw, headers = signed_sample("real_route_check", key)
+    with TestClient(create_app()) as client:
+        assert client.get("/readyz").status_code == 200
+        assert client.get("/v1/events").json() == []
+        sources = client.get("/v1/sources").json()["sources"]
+        assert sum(s["configured"] for s in sources) == 1
+        assert len(sources[0]["destinations"]) == 3
+        assert client.post(URL, content=raw, headers=headers).status_code == 202
+        event = client.get("/v1/events").json()[0]
+        assert len(event["deliveries"]) == 3
+        assert event["external_event_id"] == "real_route_check"
+        assert "payload" not in event and "payload_encrypted" not in event
+        delivery = event["deliveries"][0]["delivery_id"]
+        path = "/v1/deliveries/" + delivery
+        assert not client.get(path + "/preview").json()["eligible"]
+        db.deliveries.update_one({"_id": delivery}, {"$set": {"status": "rejected"}})
+        assert client.get(path + "/preview").json()["eligible"]
+        args = {"headers": {"Idempotency-Key": "integration_key_187"},
+                "json": {"reason": "Mapping corrected", "expected_generation": 1}}
+        response = client.post(path + "/replay", **args)
+        assert response.status_code == 202
+        assert client.post(path + "/replay", **args).json() == response.json()
+        assert counts(db) == [1, 3, 4]
+        assert db.replay_audits.count_documents({}) == 1
+        delivery_row = client.get("/v1/events").json()[0]["deliveries"][0]
+        assert delivery_row["status"] == "replay_queued" and delivery_row["attempts"] == []
+    db.projects.insert_one({"_id": "proj_empty", "slug": "empty"})
+    monkeypatch.setenv("PB_PROJECT_ID", "proj_empty")
+    with TestClient(create_app()) as client:
+        assert client.get("/v1/events").json() == []
+        assert client.get("/v1/sources").json()["sources"] == []
+        assert client.get(path + "/preview").status_code == 404
+        assert client.post(path + "/replay", **args).status_code == 404
+
+    monkeypatch.setenv("PB_PROJECT_ID", "")
+    with TestClient(create_app()) as client:
+        assert client.get("/readyz").status_code == 200
+        assert client.get("/v1/events").json() == []
+        assert client.get("/v1/sources").json() == {"project": None, "sources": []}
+        assert client.get(path + "/preview").status_code == 404
+        assert client.post(URL, content=raw, headers=headers).status_code == 401
+        assert client.post("/local/sample/check").status_code == 404
+        assert counts(db) == [1, 3, 4]
+
+
+def test_dashboard_setup(storage, monkeypatch):
+    db, _, cipher = storage
+    monkeypatch.setenv("PB_PROJECT_ID", "")
+    monkeypatch.setenv("PB_SOURCE_ID", "")
+    opts = {"base_url": "http://localhost:8000", "client": ("127.0.0.1", 8888)}
+    headers = {"Origin": "http://localhost:5173", "X-PB-Setup": "1"}
+    path = "/v1/setup/sources"
+    target = {"name": "Receiver", "url": "https://receiver.example.org/hooks/private-url"}
+    body = {"project": "Integration", "name": "Publisher", "destinations": [target]}
+    with TestClient(create_app(), **opts) as c:
+        assert c.post(path, json=body).status_code == 403
+        assert c.post(path, json=body, headers={**headers, "Origin": "https://wrong.invalid"}).status_code == 403
+        for url in ["http://host.org", "https://127.0.0.1", "https://user:pwd@host.org"]:
+            bad = {**body, "destinations": [{**target, "url": url}]}
+            assert c.post(path, json=bad, headers=headers).status_code == 422
+        r = c.post(path, json=body, headers=headers)
+        assert r.status_code == 201
+        assert r.headers["cache-control"] == "no-store"
+        sid, key = r.json()["id"], r.json()["secret"]
+        assert c.post(path, json=body, headers=headers).status_code == 409
+        assert c.post(path, json={**body, "project": None}, headers=headers).status_code == 409
+        assert db.sources.count_documents({"project_id": r.json()["project"]}) == 1
+        assert cipher.decrypt(db.endpoints.find_one({"name":"Receiver"})["destination_encrypted"]).decode() == target["url"]
+        assert key not in str(db.sources.find_one({"_id": sid}))
+    with TestClient(create_app(), **opts) as c:
+        listing = c.get("/v1/sources")
+        assert key not in listing.text and target["url"] not in listing.text
+        assert listing.json()["sources"][0]["configured"]
+        route = "/v1/events/" + sid
+        raw, signed = signed_sample("first", key)
+        assert c.post(route, content=raw, headers=signed).status_code == 202
+        rotated = c.post(path + "/" + sid + "/rotate", headers=headers)
+        assert rotated.status_code == 200
+        assert c.post(route, content=raw, headers=signed).status_code == 401
+        raw, signed = signed_sample("second", rotated.json()["secret"])
+        assert c.post(route, content=raw, headers=signed).status_code == 202
+        assert len(c.get("/v1/events").json()) == 2
+
+
+def test_worker_success_retry_and_uncertainty(storage, monkeypatch):
+    import asyncio
+    from backend.worker import process
+    from backend.db import load_mongo_settings, create_mongo_client
+
+    db, _, cipher = storage
+    monkeypatch.setenv("PB_PROJECT_ID", "")
+    monkeypatch.setenv("PB_SOURCE_ID", "")
+    headers = {"Origin": "http://localhost:5173", "X-PB-Setup": "1"}
+    target = {"name": "Orders", "url": "https://api.example.org/receive", "idempotent": True}
+    with TestClient(create_app(), base_url="http://localhost:8000", client=("127.0.0.1", 8877)) as c:
+        setup = c.post("/v1/setup/sources", headers=headers, json={
+            "project": "Test", "name": "Test", "destinations": [target],
+        }).json()
+        path = "/v1/events/" + setup["id"]
+        for i in range(2):
+            raw, signed = signed_sample("event_" + str(i), setup["secret"])
+            assert c.post(path, content=raw, headers=signed).status_code == 202
+
+        seen = []
+        codes = iter([429, None, 204])
+        def send(url, payload, operation, event_id, hosts):
+            assert url == target["url"] and payload == raw
+            seen.append(operation)
+            return next(codes)
+
+        async def exercise():
+            settings = load_mongo_settings()
+            client = create_mongo_client(settings.uri)
+            database = client[settings.database]
+            try:
+                for _ in range(2):
+                    assert await process(database, setup["project"], cipher, set(), send)
+                assert not await process(database, setup["project"], cipher, set(), send)
+                await database.outbox.update_one({"status": "pending"}, {"$unset": {"due_at": ""}})
+                assert await process(database, setup["project"], cipher, set(), send)
+            finally:
+                await client.close()
+
+        asyncio.run(exercise())
+        assert seen[0] == seen[2] and seen[0] != seen[1]
+        events = c.get("/v1/events").json()
+        assert {e["deliveries"][0]["status"] for e in events} == {"delivered", "outcome_unknown"}
+        assert db.outbox.count_documents({"status": "completed"}) == 2
