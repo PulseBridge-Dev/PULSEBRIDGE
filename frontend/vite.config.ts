@@ -57,6 +57,11 @@ export default defineConfig(({ mode }) => {
   }
 
   return {
+    define: {
+      'import.meta.env.API_DOCS_URL': JSON.stringify(
+        new URL('/docs', env.PULSEBRIDGE_API_TARGET || 'http://127.0.0.1:8000').href,
+      ),
+    },
     plugins: [react(), demoAssets()],
     server: {
       host: '127.0.0.1',
