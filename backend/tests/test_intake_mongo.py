@@ -105,6 +105,14 @@ def test_atomic_retry_restart_and_scope(storage):
             and duplicate["accepted_at"] == receipt["accepted_at"]
         )
         assert duplicate["event_id"] == receipt["event_id"]
+        original = client.get("/v1/events").json()[0]["receipt"]
+        assert original == {k: v for k, v in receipt.items() if k not in ("duplicate", "request_id")}
+        db.deliveries.update_one({"_id": receipt["destinations"][0]["delivery_id"]},
+                                 {"$set": {"status": "delivered"}})
+        history = client.get("/v1/events").json()[0]
+        assert history["receipt"] == original
+        assert any(d["status"] == "delivered" for d in history["deliveries"])
+        assert "payload_encrypted" not in history
         import hmac
 
         changed = raw + b" "
@@ -294,6 +302,16 @@ def test_worker_success_retry_and_uncertainty(storage, monkeypatch):
         assert seen[0] == seen[2] and seen[0] != seen[1]
         events = c.get("/v1/events").json()
         assert {e["deliveries"][0]["status"] for e in events} == {"delivered", "outcome_unknown"}
+        for event in events:
+            detail = c.get("/v1/events/" + event["event_id"]).json()
+            assert detail == event
+            delivery = detail["deliveries"][0]
+            outcomes = [a["outcome"] for a in delivery["attempts"]]
+            if delivery["status"] == "delivered":
+                assert outcomes == ["rate_limited", "accepted"]
+                assert delivery["attempts"][0]["next_retry_at"].endswith("Z")
+            else:
+                assert outcomes == ["timeout"]
         assert db.outbox.count_documents({"status": "completed"}) == 2
 
 
@@ -321,3 +339,177 @@ def test_source_listing_excludes_foreign_routes_and_secrets(storage):
         }
         assert rows["src_checkout"]["configured"]
         assert len(rows["other"]["destinations"]) == 3
+
+
+def test_event_pages_stable_with_equal_timestamps_and_new_inserts(storage, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+
+    monkeypatch.setenv("FRONTEND_URL", "http://localhost:5173")
+    db, key, _ = storage
+    with TestClient(create_app()) as client:
+        for i in range(7):
+            raw, headers = signed_sample(f"page_{i}", key)
+            assert client.post(URL, content=raw, headers=headers).status_code == 202
+        stamp = datetime(2026, 1, 1, tzinfo=timezone.utc)
+        db.events.update_many({}, {"$set": {"created_at": stamp}})
+        ordered = sorted(db.events.distinct("event_id"), reverse=True)
+        first = client.get(
+            "/v1/events?limit=3&project_id=proj_integration",
+            headers={"Origin": "http://localhost:5173"},
+        )
+        assert "x-next-cursor" in first.headers["access-control-expose-headers"].lower()
+        assert [e["event_id"] for e in first.json()] == ordered[:3]
+        assert first.headers["cache-control"] == "no-store"
+        cursor = first.headers["x-next-cursor"]
+        raw, headers = signed_sample("later", key)
+        assert client.post(URL, content=raw, headers=headers).status_code == 202
+        db.events.update_one({"external_event_id": "later"},
+                             {"$set": {"created_at": stamp + timedelta(seconds=1)}})
+        seen = ordered[:3]
+        for size in (3, 1):
+            page = client.get("/v1/events", params={"limit": 3, "cursor": cursor})
+            assert page.status_code == 200
+            assert len(page.json()) == size
+            seen.extend(e["event_id"] for e in page.json())
+            cursor = page.headers.get("x-next-cursor")
+        assert cursor is None and seen == ordered
+        assert client.get("/v1/events").json()[0]["external_event_id"] == "later"
+        for params in ({"status": "broken"}, {"limit": 0}, {"limit": 101}):
+            assert client.get("/v1/events", params=params).status_code == 422
+        for token in ("bad", "", "[]", "!" * 100):
+            invalid = client.get("/v1/events", params={"cursor": token})
+            assert invalid.status_code == 400
+            assert invalid.json()["error"]["request_id"] == invalid.headers["x-request-id"]
+        assert client.get("/v1/events?project_id=other").status_code == 403
+
+
+def test_event_status_filters_before_paging_and_keeps_siblings(storage):
+    db, key, _ = storage
+    with TestClient(create_app()) as client:
+        ids = []
+        for i in range(4):
+            raw, headers = signed_sample(f"status_{i}", key)
+            ids.append(client.post(URL, content=raw, headers=headers).json()["event_id"])
+        db.deliveries.update_many(
+            {"event_id": {"$in": ids[:2]}, "endpoint_id": {"$in": ROUTES[:2]}},
+            {"$set": {"status": "rejected"}},
+        )
+        db.deliveries.update_one({"event_id": ids[3]}, {"$set": {"project_id": "foreign", "status": "rejected"}})
+        params = {"limit": 1, "status": "rejected"}
+        first = client.get("/v1/events", params=params)
+        assert len(first.json()) == 1
+        assert len(first.json()[0]["deliveries"]) == 3
+        cursor = first.headers["x-next-cursor"]
+        second = client.get("/v1/events", params={**params, "cursor": cursor})
+        assert "x-next-cursor" not in second.headers
+        assert {first.json()[0]["event_id"], second.json()[0]["event_id"]} == set(ids[:2])
+        assert client.get("/v1/events?status=delivered").json() == []
+        assert client.get("/v1/events", params={"cursor": cursor, "status": "queued"}).status_code == 400
+        client.app.state.project = "foreign"
+        assert client.get("/v1/events", params={**params, "cursor": cursor}).status_code == 400
+
+
+def test_event_detail_by_internal_id_with_three_queued_destinations(storage):
+    db, key, _ = storage
+    raw = b'{"event_type":"payment.confirmed","private":"hidden-payment-data"}'
+    with TestClient(create_app()) as client:
+        receipt = client.post(URL, content=raw, headers=signed_body("payment_10", key, raw)).json()
+        path = "/v1/events/" + receipt["event_id"]
+        for i in range(7):
+            body, headers = signed_sample(f"later_{i}", key)
+            assert client.post(URL, content=body, headers=headers).status_code == 202
+        response = client.get(path)
+        assert response.status_code == 200
+        assert response.headers["cache-control"] == "no-store"
+        assert response.headers["x-request-id"] != receipt["request_id"]
+        detail = response.json()
+        assert detail["event_id"] == receipt["event_id"]
+        assert detail["event_type"] == "payment.confirmed"
+        assert detail["external_event_id"] == "payment_10"
+        assert detail["receipt"]["destinations"] == receipt["destinations"]
+        assert {d["delivery_id"] for d in detail["deliveries"]} == {
+            d["delivery_id"] for d in receipt["destinations"]
+        }
+        assert len(detail["deliveries"]) == 3
+        assert all(d["status"] == "queued" and d["attempts"] == [] for d in detail["deliveries"])
+        assert "hidden-payment-data" not in response.text and "payload" not in response.text
+        assert client.get("/v1/events/payment_10").status_code == 404
+        assert counts(db) == [8, 24, 24]
+
+
+def test_event_detail_is_scoped_even_with_foreign_delivery(storage):
+    db, key, _ = storage
+    raw, headers = signed_sample("scoped", key)
+    with TestClient(create_app()) as client:
+        eid = client.post(URL, content=raw, headers=headers).json()["event_id"]
+        path = "/v1/events/" + eid
+        db.deliveries.insert_one({
+            "_id": "foreign_delivery", "project_id": "other", "event_id": eid,
+            "endpoint_id": "ep_other", "destination_name": "private-receiver",
+        })
+        response = client.get(path + "?project_id=proj_integration")
+        assert response.status_code == 200
+        assert len(response.json()["deliveries"]) == 3
+        assert "private-receiver" not in response.text
+        for url in (path + "?project_id=other", "/v1/events/missing", "/v1/events/bad.id"):
+            error = client.get(url)
+            assert error.status_code == 404
+            assert error.json()["error"]["request_id"] == error.headers["x-request-id"]
+        for project in ("other", None):
+            client.app.state.project = project
+            error = client.get(path)
+            assert error.status_code == 404 and eid not in error.text
+            assert error.json()["error"]["code"] == "NOT_FOUND"
+
+
+def test_event_detail_separates_attempts_and_masks_receiver_data(storage):
+    from datetime import datetime, timezone
+
+    db, key, _ = storage
+    raw, headers = signed_sample("masked", key)
+    with TestClient(create_app()) as client:
+        eid = client.post(URL, content=raw, headers=headers).json()["event_id"]
+        stamp = datetime.now(timezone.utc)
+        attempt = {
+            "attempt_id": "att_a", "attempt_number": 1, "outcome": "accepted",
+            "http_status": 204, "latency_ms": 92, "started_at": stamp,
+            "evidence": "secret-body", "raw_headers": "secret-header",
+        }
+        db.deliveries.update_one({"event_id": eid, "endpoint_id": ROUTES[0]}, {"$set": {
+            "status": "delivered", "attempts": [attempt, {"outcome": "replay_queued"}],
+        }})
+        db.deliveries.update_one({"event_id": eid, "endpoint_id": ROUTES[1]}, {"$set": {
+            "status": "outcome_unknown", "attempts": [
+                {**attempt, "attempt_id": "att_b", "outcome": "timeout", "http_status": None},
+            ],
+        }})
+        response = client.get("/v1/events/" + eid)
+        assert response.status_code == 200
+        assert "secret-" not in response.text and "secret-" not in client.get("/v1/events").text
+        detail = response.json()
+        assert all(d["status"] == "queued" for d in detail["receipt"]["destinations"])
+        destinations = {d["destination_id"]: d for d in detail["deliveries"]}
+        a, b, c = (destinations[route]["attempts"] for route in ROUTES)
+        assert len(a) == len(b) == 1 and c == []
+        assert a[0]["http_status"] == 204 and a[0]["latency_ms"] == 92
+        assert a[0]["started_at"].endswith("Z") and a[0]["evidence"]
+        assert b[0]["outcome"] == "timeout" and b[0]["http_status"] is None
+        assert detail == client.get("/v1/events").json()[0]
+
+
+def test_event_detail_legacy_record_and_unavailable_store(storage):
+    db, key, _ = storage
+    raw, headers = signed_sample("legacy", key)
+    with TestClient(create_app()) as client:
+        eid = client.post(URL, content=raw, headers=headers).json()["event_id"]
+        path = "/v1/events/" + eid
+        db.events.update_one({"event_id": eid}, {"$unset": {"receipt": "", "source_name": ""}})
+        response = client.get(path)
+        assert response.status_code == 200
+        assert response.json()["receipt"] is None
+        assert response.json()["source_name"] == "src_checkout"
+        assert len(response.json()["deliveries"]) == 3
+        client.app.state.mongo_db = None
+        unavailable = client.get(path)
+        assert unavailable.status_code == 503
+        assert unavailable.json()["error"]["request_id"] == unavailable.headers["x-request-id"]

@@ -48,8 +48,10 @@ export function Workspace({ page }: { page: string }) {
     return () => controller.abort()
   }, [checks])
 
+  const eventId = page.startsWith('events/') ? page.slice('events/'.length) : undefined
   const sources = page === 'sources'
   const overview = page === 'overview'
+  const eventTitle = eventId === undefined ? 'Events' : 'Event details'
   return (
     <div className="local">
       <header className="bar">
@@ -60,7 +62,7 @@ export function Workspace({ page }: { page: string }) {
           </a>
           <a
             href="#events"
-            aria-current={page === 'events' ? 'page' : undefined}
+            aria-current={page === 'events' || eventId !== undefined ? 'page' : undefined}
           >
             Events
           </a>
@@ -78,14 +80,16 @@ export function Workspace({ page }: { page: string }) {
             {statusLabels[health]}
           </span>
         </div>
-        <h1>{overview ? 'Overview' : sources ? 'Sources' : 'Events'}</h1>
-        <p>
-          {overview
-            ? 'Check the database connection and inspect recent deliveries.'
-            : sources
-              ? 'Connect a sending application and choose where its events go.'
-              : 'Select a destination to inspect its delivery attempts.'}
-        </p>
+        <h1>{overview ? 'Overview' : sources ? 'Sources' : eventTitle}</h1>
+        {eventId === undefined && (
+          <p>
+            {overview
+              ? 'Check the database connection and inspect recent deliveries.'
+              : sources
+                ? 'Connect a sending application and choose where its events go.'
+                : 'Select an event to preview its deliveries. Choose Open event for a direct link.'}
+          </p>
+        )}
         {overview ? (
           <section
             className="card connection"
@@ -128,7 +132,7 @@ export function Workspace({ page }: { page: string }) {
         ) : sources ? (
           <Sources />
         ) : (
-          <EventExplorer />
+          <EventExplorer eventId={eventId} />
         )}
 
         {overview && <a className="jump" href="#sources">Configure sources and destinations</a>}

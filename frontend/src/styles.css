@@ -639,9 +639,108 @@ summary {
   }
 }
 
+.detail-navigation {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-block: 18px;
+  font-size: 14px;
+}
+.detail-message {
+  display: grid;
+  justify-items: start;
+  gap: 12px;
+  padding: 24px;
+  overflow-wrap: anywhere;
+}
+.event-summary-actions {
+  display: grid;
+  justify-items: start;
+  flex-shrink: 0;
+  gap: 12px;
+}
+.receiver-label {
+  display: grid;
+  gap: 4px;
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.receiver-label small {
+  padding-left: 24px;
+}
+.event-heading > div:first-child,
+.delivery-status {
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.delivery summary .delivery-status {
+  flex-shrink: 0;
+  max-width: 45%;
+  text-align: right;
+}
+.event-details {
+  scroll-margin-top: 100px;
+}
+@media (max-width: 640px) {
+  .event-details { scroll-margin-top: 186px; }
+}
+.event-toolbar {
+  margin-block: 12px 16px;
+}
+.event-filters,
+.event-paging,
+.event-paging [role='group'] {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.event-filters {
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 12px;
+  margin-bottom: 12px;
+}
+.event-toolbar button {
+  min-height: 44px;
+  padding: 8px 12px;
+  font-size: 14px;
+}
+.event-filters button {
+  border: 1px solid transparent;
+  background: transparent;
+  border-radius: 12px;
+  color: var(--muted);
+  font-weight: 650;
+}
+.event-filters button:hover {
+  background: var(--surface-hover);
+  color: var(--foreground);
+}
+.event-filters button[aria-pressed='true'] {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: var(--accent-wash);
+}
+.event-paging {
+  justify-content: space-between;
+  font-variant-numeric: tabular-nums;
+  font-size: 14px;
+}
+.event-paging button:disabled {
+  opacity: .5;
+  cursor: default;
+  background: var(--surface);
+}
+.event-placeholder {
+  min-height: 140px;
+  border-radius: 14px;
+  background: var(--surface);
+}
 .event-options {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(195px, 100%), 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 10px;
   margin-bottom: 20px;
 }
@@ -663,8 +762,23 @@ summary {
   background: var(--accent-wash);
   border-color: var(--accent);
 }
+@media (max-width: 900px) {
+  .event-options { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 600px) {
+  .event-options { grid-template-columns: 1fr; }
+  .event-toolbar button { padding-inline: 9px; }
+}
+.event-options time,
 .event-options code {
+  font-size: 12px;
   color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.event-options code {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 .event-options span {
   font-size: 13px;
@@ -804,3 +918,46 @@ summary {
 .workspace-links code, .workspace-links span { color: var(--accent); }
 .workspace-links p { margin: 4px 0 0; color: var(--muted); line-height: 1.5; font-size: 14px; }
 .sources { margin-top: 18px; }
+
+.intake-receipt {
+  background: var(--surface-raised);
+  border-top: 1px solid var(--border);
+  padding: 0 clamp(16px, 3vw, 26px);
+  overflow-wrap: anywhere;
+}
+.intake-receipt summary {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 54px;
+  list-style: none;
+}
+.intake-receipt summary::before {
+  content: '+';
+  color: var(--accent);
+}
+.intake-receipt[open] summary::before { content: '\2212'; }
+.intake-receipt summary span, .intake-receipt li span {
+  margin-left: auto;
+  color: var(--success);
+  font-size: 14px;
+}
+.intake-receipt dl {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 8px 16px;
+  font-size: 14px;
+}
+.intake-receipt dt, .intake-receipt li code { color: var(--muted); }
+.intake-receipt dd { margin: 0; user-select: all; }
+.intake-receipt ul { padding: 0; margin: 12px 0 0; }
+.intake-receipt li {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  padding: 12px 0;
+  border-top: 1px solid var(--border);
+  font-size: 14px;
+}
+.intake-receipt li span { color: var(--accent); }
+.intake-receipt li code { width: 100%; }

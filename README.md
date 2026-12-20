@@ -54,7 +54,7 @@ Set `PULSEBRIDGE_API_TARGET=http://127.0.0.1:8000` in `frontend/.env` and `FRONT
 
 FastAPI allows the configured origin and, for loopback development, its localhost or 127.0.0.1 equivalent on the same port. The browser sends all workspace requests through the Vite proxy. Keep signing keys and the Atlas connection string on the server.
 
-Overview checks MongoDB readiness. Events reads the latest 50 events and their deliveries. Sources lists the configured project?s sources and destinations. Replay preview and queueing use persisted delivery records.
+Overview checks MongoDB readiness. Events shows six events per page, with delivery status filters and links to earlier pages. See the [Day 9 plan and checks](docs/DAY_09_EVENT_HISTORY.md). Sources lists the configured project's sources and destinations. Replay preview and queueing use persisted delivery records.
 
 Open the [workspace](http://127.0.0.1:5173/#overview) and select **Check connection**. The status should show **Database connected**. Stop FastAPI and check again to see **Connection unavailable**, then restart FastAPI and retry.
 
@@ -96,9 +96,26 @@ backend/.venv/Scripts/python.exe -m pytest backend/tests -v
 The API reads the configured database and never seeds data at startup. The workspace starts empty and restores saved dashboard settings on restart. The old demo project is excluded and its documents are left intact. No database, project or source is selected from the browser. The workspace is intended for local use until authentication and membership checks are implemented.
 
 - `GET /healthz` checks process liveness. `GET /readyz` pings the configured MongoDB database.
-- `GET /v1/events` returns the newest 50 events for the configured project, with delivery attempts and no payload bytes.
+- `GET /v1/events` returns events for the configured project with delivery attempts and no payload bytes. Use `limit` (1–100, default 50) and optional `status` to match any delivery. Pass the `X-Next-Cursor` header value as `cursor` for the next older page with the same filter.
+- `GET /v1/events/{event_id}` reads one event by its internal receipt ID. [Open an event](#inspect-a-single-event) to see the original queue state and each destination’s latest result.
 - `GET /v1/sources` returns source and destination names and status without signing credentials.
 - `POST /v1/events/{endpoint_id}` accepts signed JSON for the active source. The two delivery replay endpoints use the selected project and delivery ID.
+
+### Inspect a single event
+
+1. Open [Events](http://localhost:5173/#events), select a card, then choose **Open event**. Bookmark the resulting `#events/<event_id>` link. It works even if the event has moved off the first page.
+2. Expand **Intake receipt** for the original queued destinations. Expand a destination to inspect its own delivery ID, operation key, HTTP results, timing and retry history. Earlier events may have no saved receipt.
+3. Choose **Refresh event** to read the current database state. **Back to events** returns to the previous filter and page during the same visit.
+
+Use the `event_id` returned by signed intake. The sender’s `external_event_id` and the source ID identify different records.
+
+```powershell
+$eventId = Read-Host 'Event ID from the HTTP 202 receipt'
+$event = Invoke-RestMethod "http://127.0.0.1:8000/v1/events/$eventId"
+$event.deliveries | Select-Object destination_name, delivery_id, status, attempts
+```
+
+A missing or inaccessible event returns the same HTTP 404. The server scopes events and deliveries to its configured project. Attempt summaries use known outcomes and omit raw receiver text, headers and payloads. An unknown outcome requires a receiver check before any resend.
 
 ### Connect a real application
 
@@ -106,7 +123,7 @@ The API reads the configured database and never seeds data at startup. The works
 2. Save and copy the webhook URL and one-time signing secret. Store the secret on the sending server. Rotation invalidates the previous secret immediately. Never put these credentials in Vite. The URL points to your local API. Hosted senders require a reachable protected API before they can connect.
 3. Your application should POST the exact JSON bytes with a string event_type to the displayed URL. Use a stable X-PB-Event-ID (1–128 ASCII letters, digits, underscores or hyphens), X-PB-Timestamp (Unix seconds) and X-PB-Signature (lowercase HMAC-SHA256 hex over timestamp, dot, event ID, dot and the body bytes). Keep the same ID and bytes on retries and sign again with a fresh timestamp. HTTP 202 means queued.
 4. Review the receiver contract before starting dispatch. The generic worker posts the original JSON with Idempotency-Key and X-PB-Event-ID. It does not translate provider formats or attach arbitrary authorization headers. Use only approved endpoints that accept this contract. Set PB_DELIVERY_HOSTS in the backend environment to a comma-separated list of exact approved hostnames without schemes or paths. Start the worker from the repository root with `backend/.venv/Scripts/python.exe -m backend.worker` only when ready to send pending jobs. Stop it with Ctrl+C.
-5. Refresh Events to inspect delivery attempts. Successful 2xx responses complete the delivery. An eligible 429 schedules another attempt after 60 seconds, then 120 seconds. Ambiguous outcomes require investigation. A confirmed rejection can be reviewed and replayed individually.
+5. Refresh Events and expand **Intake receipt** to compare the original event ID, acceptance time and queued destinations with their current results. A matching retry retains the original receipt and gets a fresh request ID. Older records without a receipt still show their delivery history. Inspect delivery attempts. Successful 2xx responses complete the delivery. An eligible 429 schedules another attempt after 60 seconds, then 120 seconds. Ambiguous outcomes require investigation. A confirmed rejection can be reviewed and replayed individually.
 
 The local API uses PB_PAYLOAD_KEY in backend/.env to encrypt payloads, destination URLs and generated signing secrets. Preserve a secure backup. Losing the key also loses the automatic workspace selection. A fresh installation needs a unique Fernet key before setup. To generate one locally, use `backend/.venv/Scripts/python.exe -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"`. Do not replace an existing key. PB_PROJECT_ID, PB_SOURCE_ID and PB_SIGNING_SECRET are optional for legacy manually configured sources. Leave them unset for dashboard provisioning.
 

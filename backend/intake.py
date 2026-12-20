@@ -8,15 +8,18 @@ import re
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Literal
 from uuid import uuid4
 
 from cryptography.fernet import Fernet
 from fastapi import HTTPException, Request
-from pydantic import BaseModel
 from pymongo.errors import DuplicateKeyError, PyMongoError
 from pymongo.read_concern import ReadConcern
 from pymongo.write_concern import WriteConcern
+
+if __package__:
+    from .schemas import IntakeReceipt
+else:
+    from schemas import IntakeReceipt
 
 LIMIT = 256 * 1024
 IDENTIFIER = re.compile(r"[A-Za-z0-9_-]{1,128}")
@@ -64,18 +67,7 @@ async def configured_sources(db, project: str) -> dict[str, Source]:
     return {source.source_id: source}
 
 
-class Destination(BaseModel):
-    delivery_id: str
-    name: str
-    status: Literal["queued"] = "queued"
-
-
-class Receipt(BaseModel):
-    event_id: str
-    external_event_id: str
-    status: Literal["accepted"] = "accepted"
-    accepted_at: datetime
-    destinations: list[Destination]
+class Receipt(IntakeReceipt):
     duplicate: bool
     request_id: str
 
