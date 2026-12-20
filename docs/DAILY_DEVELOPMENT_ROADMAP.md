@@ -21,16 +21,16 @@ Use separate credentials and stores for the sandbox, staging and pilot. Keep the
 | GitHub and GitHub Actions | Repository, issues, PR review and CI | Days 1–5 |
 | React, TypeScript, Vite, Tailwind CSS, TanStack Query | Dashboard, shared design and API state. Introduce styling and query libraries when their first component needs them. | Day 1 onward |
 | FastAPI, Pydantic, Uvicorn | Typed backend routes, validation and local server with generated OpenAPI | Day 1 |
-| PostgreSQL, SQLAlchemy 2, psycopg and Alembic | Durable events, jobs, attempts, membership and migrations | Day 6 |
+| MongoDB Atlas and async PyMongo | Durable events, jobs, attempts, membership and indexes | Day 6 |
 | Python worker and HTTPX | HTTP delivery, deadlines, retry scheduling and recording outcomes | Day 11 |
-| Docker Compose | Repeatable local API, worker, PostgreSQL and fake receiver environment | Day 6, after installation if needed |
+| Docker Compose | Repeatable local API, worker and fake receiver environment | Day 6, after installation if needed |
 | Clerk | Managed sign-in. PulseBridge keeps workspace invitations and project membership in its own database. | Day 21 |
-| Render | Static public demo, static dashboard, FastAPI web service, background worker and managed PostgreSQL | Static site on Day 5, live sandbox on Day 19 |
+| Render | Static public demo, static dashboard, FastAPI web service, background worker connected to Atlas | Static site on Day 5, live sandbox on Day 19 |
 | pytest and Playwright | API, database and browser acceptance checks | Week 1 onward |
 
-The first release uses generic signed JSON webhooks. The synthetic sender and receivers belong to your repo. GitHub is for code and CI. A GitHub App, payment integration, LLM provider, billing, Redis and RabbitMQ can wait until the pilot establishes a need. PostgreSQL holds the initial job queue, so a worker restart preserves pending jobs.
+The first release uses generic signed JSON webhooks. The synthetic sender and receivers belong to your repo. GitHub is for code and CI. A GitHub App, payment integration, LLM provider, billing, Redis and RabbitMQ can wait until the pilot establishes a need. MongoDB Atlas holds the initial job queue, so a worker restart preserves pending jobs.
 
-Provider references for setup are [Vite](https://vite.dev/guide/), [Clerk React](https://clerk.com/docs/react/getting-started/quickstart), [Clerk session claims](https://clerk.com/docs/guides/sessions/session-tokens), [Clerk production](https://clerk.com/docs/guides/development/deployment/production), [Render FastAPI](https://render.com/docs/deploy-fastapi), [Render workers](https://render.com/docs/background-workers), and [Render Postgres](https://render.com/docs/postgresql-creating-connecting).
+Provider references for setup are [Vite](https://vite.dev/guide/), [Clerk React](https://clerk.com/docs/react/getting-started/quickstart), [Clerk session claims](https://clerk.com/docs/guides/sessions/session-tokens), [Clerk production](https://clerk.com/docs/guides/development/deployment/production), [Render FastAPI](https://render.com/docs/deploy-fastapi), [Render workers](https://render.com/docs/background-workers), and [MongoDB Atlas](https://www.mongodb.com/docs/atlas/).
 
 ## Day 1 in detail
 
@@ -91,7 +91,7 @@ npm.cmd run dev -- --host 127.0.0.1
 
 | Day | Rudranil builds | Debdut builds | Try it before finishing |
 | --- | --- | --- | --- |
-| 6 | Workspace and project shell with fixture data | Local PostgreSQL and the migrations for workspace, project and endpoints | Start a clean local database and run migrations from zero |
+| 6 | Workspace and project shell with fixture data | Configure backend/.env and initialize Atlas collections and indexes with python -m backend.db | Run index setup twice on a clean development database and verify the same indexes |
 | 7 | Source credentials screen design and signed sender instructions | Generic signed intake validator and a repo-owned sample sender | A valid fixture passes. Missing or invalid signing data fails before storage. |
 | 8 | Receipt view with the event identifier and queued status | Commit event, per-destination deliveries and jobs together, with scoped idempotency | Send the same event twice. Get the same receipt and one job per destination. |
 | 9 | API-backed recent events and loading, empty and error states | Project-scoped list query with cursor and status filter | Insert several events, filter them and page without duplicates |
@@ -114,7 +114,7 @@ npm.cmd run dev -- --host 127.0.0.1
 | 16 | Scenario picker and reset for the hosted sandbox | Fixture-only scenario endpoints, run scope, expiry and fixed receivers | Separate browser sessions see separate runs |
 | 17 | Incident evidence card and links back to the timeline | Group failed deliveries and expose redacted attempt evidence | A failure card jumps to the correct destination and explains the actual recorded outcome |
 | 18 | Project overview backed by sandbox metrics | Minimal health, delivery counts and oldest-job metrics | Dashboard counts match seeded records and show when data was refreshed |
-| 19 | Build and deploy the sandbox dashboard | Deploy sandbox FastAPI, worker and Postgres. Apply migrations and smoke-test. | Run one signed synthetic event through the hosted worker and inspect its result |
+| 19 | Build and deploy the sandbox dashboard | Deploy sandbox FastAPI, worker and MongoDB Atlas database. Verify indexes and smoke-test. | Run one signed synthetic event through the hosted worker and inspect its result |
 | 20 | Publish the hosted sandbox link beside the static walkthrough | Add quotas, expiry cleanup, error logs and a sandbox pause control | Test a fresh browser, both recovery paths, and a controlled pause and resume |
 
 ## Week 5 · Add private workspaces
@@ -182,4 +182,4 @@ These routes are proposed for the app. Use generated OpenAPI as the authoritativ
 
 **Worked request.** The sample sender posts fictional `payment.confirmed` JSON with a stable event ID, timestamp and signature. FastAPI returns a receipt such as `{"event_id":"evt_demo_104","status":"accepted"}` after committing the event and jobs. The dashboard reads the same identifier from the event detail API. By the end of Week 3, CRM’s controlled timeout must have one recorded attempt, an unknown remote outcome and a blocked preview. For a confirmed rejection, a replay should create a new attempt for CRM using the original operation key after approval, while successful deliveries receive no new attempts.
 
-**Daily development loop.** Open the day’s issue, agree on the request and expected outcome, implement API and UI behind that contract, run the day’s acceptance check, and link the evidence in the PR. Every Friday, demo the latest system together from a fresh browser and keep a screenshot, response or log excerpt with payloads redacted. Shift future days if the current weekly gate remains open. For Docker on Windows, install the team’s chosen local runtime before Day 6 if `docker compose version` is unavailable, or point both developers at separately provisioned development PostgreSQL instances with isolated credentials.
+**Daily development loop.** Open the day’s issue, agree on the request and expected outcome, implement API and UI behind that contract, run the day’s acceptance check, and link the evidence in the PR. Every Friday, demo the latest system together from a fresh browser and keep a screenshot, response or log excerpt with payloads redacted. Shift future days if the current weekly gate remains open. For Docker on Windows, install the team’s chosen local runtime before Day 6 if `docker compose version` is unavailable, or point both developers at separately provisioned development Atlas databases with isolated credentials.

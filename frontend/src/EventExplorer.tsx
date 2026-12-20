@@ -1,14 +1,14 @@
 import { useEffect, useRef, useState } from 'react'
-import {
-  fixtureEvents,
-  deliveryStatusLabels,
-  type EventSummary,
-} from './fixtures/events'
-import sampleEvent from './fixtures/day3-event.json'
+import { deliveryStatusLabels, type EventSummary } from './events'
+import { api } from './api'
 
-type SampleDelivery = (typeof sampleEvent.deliveries)[number]
-type AttemptRecord = Omit<SampleDelivery['attempts'][number], 'duration_ms'> & {
+type AttemptRecord = {
+  id: string
+  outcome: string
+  http_status: number | null
   duration_ms: number | null
+  attempted_at: string
+  summary: string
   retryAt?: string | null
   number?: number
 }
@@ -17,14 +17,20 @@ type AuditReceipt = {
   reason: string
   queued_at: string
 }
-type DeliveryRecord = Omit<SampleDelivery, 'attempts'> & {
+type DeliveryRecord = {
+  id: string
+  destination: string
+  status: string
   operationKey?: string
   version?: number
   generation?: number
   auditReceipt?: AuditReceipt
   attempts: AttemptRecord[]
 }
-type EventDetail = Omit<typeof sampleEvent, 'deliveries'> & {
+type EventDetail = {
+  id: string
+  event_type: string
+  source: string
   received_at: string
   externalId?: string
   deliveries: DeliveryRecord[]
@@ -49,8 +55,7 @@ interface ReplayReceipt {
   queued_at: string
 }
 
-// Keep the original shared JSON fixture and the draft API records independently testable.
-function fromDraft(event: EventSummary): EventDetail {
+function fromApi(event: EventSummary): EventDetail {
   return {
     id: event.event_id,
     externalId: event.external_event_id,
@@ -77,8 +82,6 @@ function fromDraft(event: EventSummary): EventDetail {
     })),
   }
 }
-
-const initialEvents: EventDetail[] = [sampleEvent, ...fixtureEvents.map(fromDraft)]
 
 const deliveryLabels: Record<string, string> = {
   ...deliveryStatusLabels,
@@ -146,7 +149,7 @@ function EventCard({
       </div>
       {event.deliveries.map((delivery) => {
         const canReview =
-          delivery.status === 'rejected' || delivery.status === 'outcome_unknown'
+          (delivery.status === 'rejected' || delivery.status === 'outcome_unknown')
         return (
           <details className="delivery" key={delivery.id} open={canReview || Boolean(delivery.auditReceipt)}>
             <summary>
@@ -218,8 +221,37 @@ function EventCard({
 }
 
 export function EventExplorer() {
-  const [events, setEvents] = useState<EventDetail[]>(initialEvents)
-  const [selectedId, setSelectedId] = useState<string>(initialEvents[0].id)
+  const [events, setEvents] = useState<EventDetail[]>([])
+  const [selectedId, setSelectedId] = useState('')
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState(false)
+  const [refresh, setRefresh] = useState(0)
+  const previewRequest = useRef<AbortController | null>(null)
+
+  useEffect(() => {
+    const controller = new AbortController()
+    async function loadEvents() {
+      setLoading(true)
+      setError(false)
+      try {
+        const response = await api('/v1/events', {
+          signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]),
+        })
+        if (!response.ok) throw Error()
+        const records: EventSummary[] = await response.json()
+        if (!controller.signal.aborted) setEvents(records.map(fromApi))
+      } catch {
+        if (!controller.signal.aborted) setError(true)
+      } finally {
+        if (!controller.signal.aborted) setLoading(false)
+      }
+    }
+    void loadEvents()
+    return () => {
+      controller.abort()
+      previewRequest.current?.abort()
+    }
+  }, [refresh])
   const [reviewTarget, setReviewTarget] = useState<{
     event: EventDetail
     delivery: DeliveryRecord
@@ -251,6 +283,9 @@ export function EventExplorer() {
         ? crypto.randomUUID()
         : `rpl_req_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`
 
+    previewRequest.current?.abort()
+    const controller = new AbortController()
+    previewRequest.current = controller
     setReviewTarget({ event, delivery, idempotencyKey })
     setPreview(null)
     setReason('')
@@ -258,25 +293,33 @@ export function EventExplorer() {
     setLoadingPreview(true)
 
     try {
-      const response = await fetch(`/api/v1/deliveries/${encodeURIComponent(delivery.id)}/preview`, {
-        cache: 'no-store',
+      const response = await api(`/v1/deliveries/${encodeURIComponent(delivery.id)}/preview`, {
+        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10000)]),
       })
       const payload: unknown = await response.json().catch(() => null)
       if (!response.ok) {
         throw new Error(extractErrorMessage(payload, 'Could not load replay preview.'))
       }
-      setPreview(payload as ReplayPreview)
+      if (controller.signal.aborted) return
+      const result = payload as ReplayPreview
+      if (result?.delivery_id !== delivery.id || typeof result.eligible !== 'boolean' ||
+          !Number.isInteger(result.generation) || !Array.isArray(result.blockers)) {
+        throw Error('Invalid replay preview.')
+      }
+      setPreview(result)
     } catch (error) {
+      if (controller.signal.aborted) return
       setDialogError(
         error instanceof Error ? error.message : 'Could not reach the API for replay preview.',
       )
     } finally {
-      setLoadingPreview(false)
+      if (!controller.signal.aborted) setLoadingPreview(false)
     }
   }
 
   function closeDialog() {
     if (submitting) return
+    previewRequest.current?.abort()
     setReviewTarget(null)
     setPreview(null)
     setDialogError(null)
@@ -296,8 +339,8 @@ export function EventExplorer() {
     setDialogError(null)
 
     try {
-      const response = await fetch(
-        `/api/v1/deliveries/${encodeURIComponent(reviewTarget.delivery.id)}/replay`,
+      const response = await api(
+        `/v1/deliveries/${encodeURIComponent(reviewTarget.delivery.id)}/replay`,
         {
           method: 'POST',
           headers: {
@@ -316,15 +359,9 @@ export function EventExplorer() {
       }
 
       const receipt = payload as ReplayReceipt
-      const queuedAttempt: AttemptRecord = {
-        id: receipt.replay_id,
-        number: reviewTarget.delivery.attempts.length + 1,
-        outcome: 'replay_queued',
-        http_status: null,
-        duration_ms: null,
-        attempted_at: receipt.queued_at,
-        summary: `Replay queued (${receipt.replay_id}) · Reason: ${receipt.reason}`,
-        retryAt: null,
+      if (response.status !== 202 || receipt?.delivery_id !== reviewTarget.delivery.id ||
+          receipt.status !== 'replay_queued' || !receipt.replay_id) {
+        throw Error('Replay confirmation unavailable. Retry with the same request.')
       }
 
       setEvents((prev) =>
@@ -343,7 +380,6 @@ export function EventExplorer() {
                   reason: receipt.reason,
                   queued_at: receipt.queued_at,
                 },
-                attempts: [...del.attempts, queuedAttempt],
               }
             }),
           }
@@ -364,8 +400,31 @@ export function EventExplorer() {
     }
   }
 
+  const reload = (
+    <button className="cta" disabled={loading} onClick={() => setRefresh(n => n + 1)}>
+      {error ? 'Try again' : 'Refresh'}
+    </button>
+  )
+  if (loading || error || !selected) {
+    return (
+      <section className="card connection" aria-live="polite">
+        <div className="card-heading">
+          <div>
+            <h2>{loading ? 'Loading events?' : error ? 'Events unavailable' : 'No events yet'}</h2>
+            <p>{loading ? 'Checking your workspace.' : error
+              ? 'Check the API and database connection, then try again.'
+              : 'Accepted webhooks will appear here once you connect a source.'}</p>
+          </div>
+          {reload}
+        </div>
+        {!error && !loading && <a className="jump" href="#sources">View sources</a>}
+      </section>
+    )
+  }
+
   return (
-    <section aria-label="Sample events">
+    <section aria-label="Recent events">
+      <div className="split"><p>Latest {events.length} events</p>{reload}</div>
       {banner && (
         <div className="replay-banner" role="status" aria-live="polite">
           <span>{banner}</span>
@@ -390,7 +449,7 @@ export function EventExplorer() {
               <strong>{event.event_type}</strong>
               <code>{event.id}</code>
               <span className={issue?.status ?? 'delivered'}>
-                {issue ? deliveryLabels[issue.status] ?? issue.status : 'Delivered'} ·{' '}
+                {!event.deliveries.length ? 'No deliveries' : issue ? deliveryLabels[issue.status] ?? issue.status : 'Delivered'} ·{' '}
                 {delivered}/{event.deliveries.length}
               </span>
             </button>

@@ -1,0 +1,209 @@
+.sources {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 20px;
+  align-items: start;
+}
+.sources .card,
+.receipt-note {
+  padding: 24px;
+  min-width: 0;
+}
+.sources header,
+.source-code,
+.route-list > div,
+.source-url,
+.source-buttons {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 14px;
+}
+.sources header {
+  margin-bottom: 16px;
+}
+.sources header span,
+.source-code span,
+.sources small {
+  font-size: 13px;
+  color: var(--muted);
+}
+.sources .ready,
+.source-url span {
+  color: var(--success);
+}
+.sources code {
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+.sources p {
+  margin: 6px 0;
+  font-size: 14px;
+  line-height: 1.65;
+}
+.source-code {
+  margin: 20px 0 6px;
+}
+.source-url,
+.source-info > code:last-of-type {
+  display: flex;
+  justify-content: flex-start;
+  background: var(--background);
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+}
+.source-url {
+  margin: 18px 0;
+}
+.sources details,
+.route-list {
+  border-block: 1px solid var(--border);
+  padding-block: 12px;
+  margin: 18px 0;
+}
+.sources summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 14px;
+  min-height: 44px;
+}
+.sources summary:after {
+  content: '+';
+  color: var(--accent);
+  font-size: 20px;
+}
+.sources details[open] summary:after {
+  content: '−';
+}
+.source-test {
+  display: grid;
+  gap: 16px;
+  min-width: 0;
+}
+.source-buttons {
+  justify-content: flex-start;
+  margin-top: 20px;
+}
+.sources button {
+  min-height: 44px;
+}
+.sources button:disabled {
+  opacity: 0.65;
+  cursor: wait;
+}
+.sources .copy {
+  background: none;
+  border: none;
+  padding: 0 6px;
+  color: var(--accent);
+  font-weight: 650;
+}
+.sources .copy:hover {
+  text-decoration: underline;
+}
+.receipt-note {
+  border: 1px dashed var(--border-strong);
+  border-radius: 20px;
+}
+.receipt-note h2 {
+  font-size: 18px;
+}
+.route-list > div {
+  padding: 12px 0;
+  row-gap: 4px;
+}
+.route-list code {
+  flex-basis: 100%;
+  font-size: 12px;
+  color: var(--muted);
+}
+.route-list > div + div {
+  border-top: 1px solid var(--border);
+}
+.route-list span {
+  color: var(--accent);
+}
+.source-receipt small {
+  display: block;
+  margin: 16px 0 4px;
+}
+.sources [role='alert'] {
+  color: var(--danger);
+  margin-top: 16px;
+}
+@media (max-width: 760px) {
+  .sources {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .source-test {
+    grid-row: 1;
+  }
+  .sources .card,
+  .receipt-note {
+    padding: 18px;
+  }
+  .bar nav a {
+    padding-inline: 8px;
+  }
+}
+
+.pb-setup {
+  display: grid;
+  gap: 20px;
+  padding: clamp(16px, 4vw, 30px);
+  margin-top: 18px;
+}
+.pb-setup fieldset {
+  display: grid;
+  gap: 16px;
+  border: 0;
+  min-width: 0;
+  padding: 0;
+  margin: 0;
+}
+.pb-setup legend { font-weight: 750; font-size: 18px; margin-bottom: 14px; }
+.pb-setup fieldset + fieldset { margin-top: 10px; }
+.pb-setup label, .pb-copy label {
+  display: grid;
+  gap: 7px;
+  font-size: 14px;
+  font-weight: 650;
+  min-width: 0;
+}
+.pb-setup input, .pb-copy input {
+  box-sizing: border-box;
+  background: var(--background);
+  color: var(--foreground);
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  min-height: 44px;
+  padding: 10px 12px;
+  font: inherit;
+  font-weight: 450;
+  width: 100%;
+  min-width: 0;
+}
+.pb-setup input:focus, .pb-copy input:focus { outline: 2px solid var(--accent); }
+.pb-setup button { justify-self: start; }
+.pb-setup [role=alert] { color: var(--danger); }
+.pb-target, .pb-copy {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) auto;
+  align-items: end;
+  gap: 12px;
+}
+.pb-copy { grid-template-columns: minmax(0,1fr) auto; margin-bottom: 18px; }
+.pb-copy input { font: 13px var(--mono); }
+.pb-setup p, .source-info h3 { font-size: 14px; line-height: 1.6; }
+.pb-setup .source-buttons { margin: 0; }
+.source-info h2, .pb-setup h2, .route-list strong { overflow-wrap: anywhere; }
+@media (max-width: 680px) {
+  .pb-target { grid-template-columns: minmax(0,1fr); border-top: 1px solid var(--border); padding-top: 14px; }
+}
+
+.pb-setup .pb-retry { grid-column: 1 / -1; display: flex; align-items: center; font-size: 13px; font-weight: 500; }
+.pb-setup .pb-retry input { width: 17px; min-height: 17px; flex: none; accent-color: var(--accent); }

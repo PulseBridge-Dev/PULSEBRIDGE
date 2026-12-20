@@ -278,25 +278,5 @@ async def seed_demo_data(db: AsyncDatabase) -> dict[str, int]:
     return upserted
 
 
-async def _main_async() -> None:
-    settings = load_mongo_settings()
-    client = create_mongo_client(settings.uri)
-    try:
-        await ping_database(client)
-        db = client[settings.database]
-        counts = await seed_demo_data(db)
-        print(
-            f"Seeded database '{settings.database}': "
-            f"projects={counts['projects']}, endpoints={counts['endpoints']}, "
-            f"events={counts['events']}, deliveries={counts['deliveries']}"
-        )
-    finally:
-        await client.close()
-
-
-def main() -> None:
-    asyncio.run(_main_async())
-
-
 if __name__ == "__main__":
-    main()
+    raise SystemExit("Demo seeding is disabled. Fixtures are reserved for automated tests.")

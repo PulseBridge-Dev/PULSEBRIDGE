@@ -789,3 +789,18 @@ summary {
   opacity: 0.5;
   cursor: not-allowed;
 }
+
+.workspace-links a {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 16px;
+  padding: 22px;
+  border-top: 1px solid var(--border);
+  color: inherit;
+  text-decoration: none;
+}
+.workspace-links a:hover { background: var(--surface-hover); }
+.workspace-links code, .workspace-links span { color: var(--accent); }
+.workspace-links p { margin: 4px 0 0; color: var(--muted); line-height: 1.5; font-size: 14px; }
+.sources { margin-top: 18px; }
