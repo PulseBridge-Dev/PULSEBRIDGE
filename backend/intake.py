@@ -20,7 +20,7 @@ from pymongo.write_concern import WriteConcern
 
 LIMIT = 256 * 1024
 IDENTIFIER = re.compile(r"[A-Za-z0-9_-]{1,128}")
-ROUTES = ("ep_orders_api", "ep_team_chat", "ep_crm_sync")
+
 
 
 @dataclass(frozen=True)
@@ -30,10 +30,18 @@ class Source:
     source_id: str
     secret: bytes = field(repr=False)
     cipher: Fernet = field(repr=False)
-    routes: tuple[str, ...] = ROUTES
+    routes: tuple[str, ...] = ()
 
 
-def configured_sources() -> dict[str, Source]:
+async def configured_sources(db, project: str) -> dict[str, Source]:
+    source_id = os.getenv("PB_SOURCE_ID", "").strip()
+    if not source_id:
+        return {}
+    if not IDENTIFIER.fullmatch(source_id):
+        raise RuntimeError("Invalid PB_SOURCE_ID")
+    record = await db.sources.find_one({"_id": source_id, "project_id": project, "status": "active"})
+    if not record:
+        return {}
     signing = os.getenv("PB_SIGNING_SECRET")
     encryption = os.getenv("PB_PAYLOAD_KEY")
     if not signing and not encryption:
@@ -47,12 +55,11 @@ def configured_sources() -> dict[str, Source]:
         raise RuntimeError(
             "Set independent PB_SIGNING_SECRET and PB_PAYLOAD_KEY values."
         )
+    routes = record.get("endpoint_ids", [])
+    if not isinstance(routes, list) or not all(isinstance(r, str) and IDENTIFIER.fullmatch(r) for r in routes):
+        raise RuntimeError("Invalid source endpoint IDs")
     source = Source(
-        "org_demo",
-        "proj_pulsebridge_demo",
-        "src_checkout",
-        signing.encode(),
-        Fernet(encryption.encode()),
+        record["org_id"], project, source_id, signing.encode(), Fernet(encryption.encode()), tuple(routes)
     )
     return {source.source_id: source}
 
@@ -185,6 +192,12 @@ async def persist(db, source: Source, external: str, event_type: str, raw: bytes
         deliveries, jobs, destinations = [], [], []
         if not 1 <= len(set(source.routes)) == len(source.routes) <= 3:
             raise HTTPException(503)
+        active = await db.sources.find_one(
+            {"_id": source.source_id, "project_id": source.project_id, "org_id": source.org_id,
+             "status": "active", "endpoint_ids": list(source.routes)}, session=session,
+        )
+        if not active:
+            raise HTTPException(503)
         for route in source.routes:
             target = await db.endpoints.find_one(
                 {"_id": route, "project_id": source.project_id, "status": "active"},
@@ -243,6 +256,7 @@ async def persist(db, source: Source, external: str, event_type: str, raw: bytes
             **query,
             "event_id": event_id,
             "event_type": event_type,
+            "source_name": active.get("name") or source.source_id,
             "payload_hash": digest,
             "payload_encrypted": source.cipher.encrypt(raw),
             "receipt": receipt,
