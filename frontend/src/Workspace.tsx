@@ -7,9 +7,9 @@ import { useEffect, useState } from 'react'
 type Health = 'checking' | 'ready' | 'offline'
 
 const statusLabels: Record<Health, string> = {
-  checking: 'Checking API',
-  ready: 'API connected',
-  offline: 'API unavailable',
+  checking: 'Checking connection',
+  ready: 'Database connected',
+  offline: 'Connection unavailable',
 }
 
 export function Workspace({ page }: { page: string }) {
@@ -21,7 +21,7 @@ export function Workspace({ page }: { page: string }) {
 
     async function checkHealth() {
       try {
-        const response = await api('/healthz', {
+        const response = await api('/readyz', {
           cache: 'no-store',
           signal: AbortSignal.any([
             controller.signal,
@@ -69,9 +69,7 @@ export function Workspace({ page }: { page: string }) {
           </a>
         </nav>
         <Appearance />
-        <a className="cta" href="/demo/index.html">
-          Demo ↗
-        </a>
+        <a className="cta" href={import.meta.env.API_DOCS_URL}>API docs</a>
       </header>
       <main>
         <div className="split">
@@ -83,10 +81,10 @@ export function Workspace({ page }: { page: string }) {
         <h1>{overview ? 'Overview' : sources ? 'Sources' : 'Events'}</h1>
         <p>
           {overview
-            ? 'Check the local API or open a sample delivery trace.'
+            ? 'Check the database connection and inspect recent deliveries.'
             : sources
-              ? 'Verify a signed webhook and inspect the queue receipt.'
-              : 'Sample data. Select a destination to inspect its attempts.'}
+              ? 'Connect a sending application and choose where its events go.'
+              : 'Select a destination to inspect its delivery attempts.'}
         </p>
         {overview ? (
           <section
@@ -98,8 +96,8 @@ export function Workspace({ page }: { page: string }) {
                 <h2 id="connection-title">Backend connection</h2>
                 <p>
                   {health === 'offline'
-                    ? 'Start the FastAPI server on port 8000 and check again.'
-                    : 'The dashboard checks the FastAPI health endpoint.'}
+                    ? 'Check FastAPI and the configured MongoDB connection.'
+                    : 'FastAPI checks MongoDB before reporting readiness.'}
                 </p>
               </div>
               <button
@@ -116,7 +114,7 @@ export function Workspace({ page }: { page: string }) {
             <div className="endpoint">
               <div>
                 <span className="method">GET</span>
-                <code>/healthz</code>
+                <code>/readyz</code>
               </div>
               <a
                 href={import.meta.env.API_DOCS_URL}
@@ -133,9 +131,10 @@ export function Workspace({ page }: { page: string }) {
           <EventExplorer />
         )}
 
+        {overview && <a className="jump" href="#sources">Configure sources and destinations</a>}
         {overview && (
           <a className="jump" href="#events">
-            Inspect payment.confirmed →
+            View recent events →
           </a>
         )}
       </main>

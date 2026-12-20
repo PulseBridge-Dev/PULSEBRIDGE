@@ -1,265 +1,187 @@
-import { useRef, useState } from 'react'
-import './sources.css'
+import { useEffect, useState, type FormEvent } from 'react'
 import { api } from './api'
+import './sources.css'
 
-type Receipt = {
-  event_id: string
-  external_event_id: string
-  status: 'accepted'
-  accepted_at: string
-  request_id: string
-  duplicate: boolean
-  destinations: { name: string; delivery_id: string; status: 'queued' }[]
+type Source = {
+  id: string
+  name: string
+  configured: boolean
+  managed: boolean
+  destinations: { name: string; status: string }[]
 }
-const senderKey = 'pulsebridge.checkout.senderId'
+type Workspace = { project: string | null; project_name?: string; sources: Source[] }
+type Credentials = { id: string; secret: string }
+const endpoint = (id: string) => new URL('/v1/events/' + id, import.meta.env.API_DOCS_URL).href
 
-function nextId(reuse = false) {
-  const fresh = 'pay_' + crypto.randomUUID().replaceAll('-', '')
-  try {
-    const saved = sessionStorage.getItem(senderKey)
-    if (reuse && saved && /^pay_[a-f0-9]{32}$/.test(saved)) return saved
-    sessionStorage.setItem(senderKey, fresh)
-  } catch {
-    // Storage can be disabled in private browsing.
-  }
-  return fresh
-}
-
-function validReceipt(data: Receipt, external: string) {
+function CopyField({ label, value }: { label: string; value: string }) {
+  const [status, setStatus] = useState('Copy')
   return (
-    data?.status === 'accepted' &&
-    data.external_event_id === external &&
-    typeof data.duplicate === 'boolean' &&
-    typeof data.event_id === 'string' &&
-    !!data.event_id &&
-    typeof data.request_id === 'string' &&
-    !!data.request_id &&
-    typeof data.accepted_at === 'string' &&
-    Number.isFinite(Date.parse(data.accepted_at)) &&
-    Array.isArray(data.destinations) &&
-    data.destinations.length >= 1 &&
-    data.destinations.length <= 3 &&
-    data.destinations.every(
-      (d) =>
-        d?.status === 'queued' &&
-        typeof d.name === 'string' &&
-        !!d.name.trim() &&
-        typeof d.delivery_id === 'string' &&
-        !!d.delivery_id,
-    ) &&
-    new Set(data.destinations.map((d) => d.delivery_id)).size ===
-      data.destinations.length
-  )
-}
-function Copy({ value, label }: { value: string; label: string }) {
-  const [message, setMessage] = useState('')
-  return (
-    <button
-      type="button"
-      className="copy"
-      aria-label={'Copy ' + label}
-      onClick={async () => {
+    <div className="pb-copy">
+      <label>{label}<input readOnly value={value} onFocus={e => e.target.select()} /></label>
+      <button type="button" className="cta" onClick={async () => {
         try {
           await navigator.clipboard.writeText(value)
-          setMessage('Copied')
-        } catch {
-          setMessage('Select text to copy')
-        }
-        setTimeout(() => setMessage(''), 2000)
-      }}
-    >
-      {message || 'Copy'}
-    </button>
-  )
-}
-
-function ReceiptView({ receipt }: { receipt: Receipt }) {
-  return (
-    <section className="card source-receipt" aria-label="Intake receipt">
-      <header>
-        <h2>Receipt</h2>
-        <span className="ready">Accepted</span>
-      </header>
-      <p>
-        {receipt.duplicate
-          ? 'Already accepted. The original deliveries are unchanged.'
-          : 'Saved to MongoDB. Delivery is still pending.'}
-      </p>
-      <small>Sender event ID</small>
-      <code>{receipt.external_event_id}</code>
-      <div className="source-code">
-        <strong>Event ID</strong>
-        <Copy value={receipt.event_id} label="event ID" />
-      </div>
-      <code>{receipt.event_id}</code>
-      <div className="route-list">
-        <small>Queue at acceptance</small>
-        {receipt.destinations.map((d) => (
-          <div key={d.delivery_id}>
-            <strong>{d.name}</strong>
-            <span>Queued</span>
-            <code>{d.delivery_id}</code>
-          </div>
-        ))}
-      </div>
-      <p>
-        Accepted at{' '}
-        {new Date(receipt.accepted_at)
-          .toISOString()
-          .replace('T', ' ')
-          .replace('Z', ' UTC')}
-      </p>
-      <small>Request ID</small>
-      <code>{receipt.request_id}</code>
-    </section>
+          setStatus('Copied')
+        } catch { setStatus('Select text') }
+      }}>{status}</button>
+    </div>
   )
 }
 
 export function Sources() {
-  const [external, setExternal] = useState(() => nextId(true))
-  const [receipt, setReceipt] = useState<Receipt>()
-  const [sending, setSending] = useState(false)
-  const [problem, setProblem] = useState('')
-  const lock = useRef(false)
-  const command =
-    'backend/.venv/Scripts/python.exe -m backend.sender --event-id ' + external
-  async function send() {
-    if (lock.current) return
-    lock.current = true
-    setSending(true)
-    setProblem('')
-    try {
-      const response = await api('/local/sample/' + external, {
-        method: 'POST',
-        headers: { 'X-PB-Sample': 'payment' },
-        signal: AbortSignal.timeout(15000),
+  const [data, setData] = useState<Workspace>()
+  const [failed, setFailed] = useState(false)
+  const [refresh, setRefresh] = useState(0)
+  const [editing, setEditing] = useState(false)
+  const [targets, setTargets] = useState([0])
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [keys, setKeys] = useState<Credentials>()
+  const [rotate, setRotate] = useState('')
+
+  useEffect(() => {
+    const controller = new AbortController()
+    setFailed(false)
+    api('/v1/sources', { signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]) })
+      .then(async response => {
+        if (!response.ok) throw Error()
+        const result = await response.json()
+        if (!Array.isArray(result.sources)) throw Error()
+        if (!controller.signal.aborted) setData(result)
       })
-      if (response.status !== 202) {
-        if (response.status === 409)
-          setProblem(
-            'This ID belongs to a different payload. Start a new event.',
-          )
-        else if (response.status === 503)
-          setProblem(
-            'Storage unavailable. Keep this ID and retry when MongoDB is ready.',
-          )
-        else if (response.status === 401)
-          setProblem(
-            'Signature rejected. Check the sender key and system clock.',
-          )
-        else
-          setProblem(
-            'Local sender unavailable. Start backend.local_intake and try again.',
-          )
+      .catch(() => { if (!controller.signal.aborted) setFailed(true) })
+    return () => controller.abort()
+  }, [refresh])
+
+  async function save(body?: object) {
+    if (busy) return
+    setBusy(true)
+    setError('')
+    try {
+      const response = await api('/v1/setup/sources' + (body ? '' : '/' + rotate + '/rotate'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-PB-Setup': '1' },
+        body: JSON.stringify(body),
+      })
+      if (!response.ok) {
+        const messages: Record<number, string> = {
+          403: 'Open the dashboard on this computer using the configured localhost address.',
+          409: 'Project or destination already exists. Refresh and use unique destination names.',
+          422: 'Check the names and URLs. Use distinct public HTTPS endpoints on port 443.',
+          503: 'Check MongoDB and PB_PAYLOAD_KEY on the API server.',
+        }
+        setError(messages[response.status] || 'Could not save. Check the connection and refresh.')
         return
       }
-      const data: Receipt = await response.json()
-      if (!validReceipt(data, external)) throw Error()
-      setReceipt(data)
+      const result = await response.json()
+      if (!result.secret || !result.id) throw Error()
+      setKeys(result)
+      setEditing(false)
+      setRotate('')
+      setTargets([0])
+      setRefresh(n => n + 1)
     } catch {
-      setProblem(
-        'No confirmation received. Retry with the same ID to avoid extra deliveries.',
-      )
-    } finally {
-      lock.current = false
-      setSending(false)
-    }
+      setError('Confirmation unavailable. Refresh the list before retrying. Rotate the key if it was lost.')
+    } finally { setBusy(false) }
   }
+
+  function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    const form = new FormData(event.currentTarget)
+    const field = (key: string) => String(form.get(key) || '').trim()
+    void save({
+      project: data?.project ? null : field('project'),
+      name: field('source'),
+      destinations: targets.map(id => ({ name: field('name' + id), url: field('url' + id), idempotent: form.has('retry' + id) })),
+    })
+  }
+
+  if (keys) return (
+    <section className="card pb-setup">
+      <h2>Save your signing secret</h2>
+      <p>Copy it now. Once you close this panel, you can only replace it. Keep it in your sending app’s server environment.</p>
+      <CopyField label="Webhook URL" value={endpoint(keys.id)} />
+      <CopyField label="Signing secret" value={keys.secret} />
+      <p>This URL is local. Hosted senders need a reachable HTTPS API.</p>
+      <button className="primary" onClick={() => setKeys(undefined)}>I saved the secret</button>
+    </section>
+  )
+
+  if (!data || failed) return (
+    <div className="card connection"><div className="card-heading" role="status">
+      <h2>{failed ? 'Sources unavailable' : 'Loading sources…'}</h2>
+      {failed && <button className="cta" onClick={() => setRefresh(n => n + 1)}>Try again</button>}
+    </div></div>
+  )
+
   return (
-    <div className="sources">
-      <section className="card source-info">
-        <header>
-          <h2>Checkout API</h2>
-          <code>src_checkout</code>
-        </header>
-        <p>
-          Send a fictional payment to the local API. The sender signs the exact
-          JSON bytes on the server.
-        </p>
-        <div className="source-url">
-          <span>POST</span>
-          <code>/v1/events/src_checkout</code>
-        </div>
-        <div className="source-code">
-          <strong>Signing secret</strong>
-          <span>Backend only</span>
-        </div>
-        <code>PB_SIGNING_SECRET</code>
-        <details>
-          <summary>Sign from your own sender</summary>
-          <p>
-            Set X-PB-Event-ID to a stable ID and X-PB-Timestamp to Unix seconds
-            within five minutes of server time.
-          </p>
-          <p>
-            Set X-PB-Signature to the lowercase hex HMAC-SHA256 of the following
-            bytes, using the source secret.
-          </p>
-          <code>timestamp.event_id.raw_body</code>
-          <p>
-            Use application/json up to 256 KiB. Keep the ID and bytes unchanged
-            on retries. Refresh the timestamp and signature.
-          </p>
-        </details>
-        <div className="source-code">
-          <strong>PowerShell sender</strong>
-          <Copy label="sender command" value={command} />
-        </div>
-        <code>{command}</code>
-        <p>
-          Run from the repository root with the local sandbox running. The
-          command prints its receipt in the terminal.
-        </p>
-      </section>
-      <div className="source-test">
-        <section className="card">
-          <header>
-            <h2>Test delivery</h2>
-            <span>Local only</span>
-          </header>
-          <strong>payment.confirmed</strong>
-          <p>Order ord_9042 · USD 49.00</p>
-          <p>Retries use the same sender ID in this tab, even after a refresh.</p>
-          <div className="source-code">
-            <span>Sender event ID</span>
-            <code>{external}</code>
+    <section aria-label="Webhook sources">
+      <div className="card connection">
+        <div className="card-heading">
+          <div>
+            <h2>{data.project_name || data.project || 'No sources configured'}</h2>
+            <p>{data.project ? 'Manage incoming webhooks and their destinations.' : 'Create your project and connect its first webhook.'}</p>
           </div>
-          <div className="source-buttons">
-            <button className="primary" disabled={sending} onClick={send}>
-              {sending
-                ? 'Sending…'
-                : receipt
-                  ? 'Send again'
-                  : 'Send signed event'}
-            </button>
-            <button
-              className="cta"
-              disabled={sending}
-              onClick={() => {
-                setExternal(nextId())
-                setReceipt(undefined)
-                setProblem('')
-              }}
-            >
-              New event
-            </button>
-          </div>
-          {problem && <p role="alert">{problem}</p>}
-        </section>
-        <div aria-live="polite">
-          {receipt ? (
-            <ReceiptView receipt={receipt} />
-          ) : (
-            <div className="receipt-note">
-              <h2>Receipt</h2>
-              <p>
-                After the write succeeds, check the event ID and queue status
-                here. Send again to verify that retries create no extra jobs.
-              </p>
-            </div>
-          )}
+          {!editing && !rotate && <button className="primary" onClick={() => { setEditing(true); setError('') }}>
+            {data.project ? 'Add source' : 'Connect a source'}
+          </button>}
         </div>
       </div>
-    </div>
+      {editing && <form className="card pb-setup" onSubmit={submit}>
+        <fieldset disabled={busy}>
+          <legend>1 · Sending application</legend>
+          {!data.project && <label>Project name<input name="project" required maxLength={80} /></label>}
+          <label>Source name<input name="source" required maxLength={80} /></label>
+        </fieldset>
+        <fieldset disabled={busy}>
+          <legend>2 · Destinations</legend>
+          <p>Each destination receives every accepted event from this source. Use a unique name for each receiver.</p>
+          {targets.map((id, i) => <div className="pb-target" key={id}>
+            <label>Destination {i + 1}<input required name={'name' + id} maxLength={80} /></label>
+            <label>HTTPS URL<input type="url" pattern="https://.+" name={'url' + id} required maxLength={2048} autoComplete="off" /></label>
+            {targets.length > 1 && <button type="button" className="cta" aria-label={'Remove destination ' + (i + 1)}
+              onClick={() => setTargets(targets.filter(n => n !== id))}>Remove</button>}
+            <label className="pb-retry">
+              <input type="checkbox" name={'retry' + id} />
+              This receiver deduplicates by Idempotency-Key. Retry HTTP 429 up to twice.
+            </label>
+          </div>)}
+          {targets.length < 3 && <button type="button" className="cta" onClick={() => setTargets([...targets, Math.max(...targets) + 1])}>+ Add destination</button>}
+        </fieldset>
+        <p>Saving creates the configuration and a signing secret. No test requests are sent. Delivery requires a running worker with approved hosts.</p>
+        {error && <p role="alert">{error}</p>}
+        <div className="source-buttons">
+          <button className="primary" disabled={busy}>{busy ? 'Saving…' : 'Save and generate secret'}</button>
+          <button type="button" className="cta" disabled={busy} onClick={() => { setEditing(false); setTargets([0]); setError('') }}>Cancel</button>
+        </div>
+      </form>}
+      <div className="sources">
+        {data.sources.map(source => (
+          <article className="card source-info" key={source.id}>
+            <header><h2>{source.name}</h2><span>{source.configured ? 'Signing configured' : 'Inactive'}</span></header>
+            <CopyField label="Webhook URL" value={endpoint(source.id)} />
+            <h3>Destinations</h3>
+            <div className="route-list">
+              {!source.destinations.length && <p>No destinations configured.</p>}
+              {source.destinations.map(d => <div key={d.name}><strong>{d.name}</strong><span>{d.status}</span></div>)}
+            </div>
+            <details>
+              <summary>Sign a webhook</summary>
+              <p>POST JSON containing event_type. Set X-PB-Event-ID to a stable ID and X-PB-Timestamp to Unix seconds within five minutes of server time.</p>
+              <p>Set X-PB-Signature to the lowercase hex HMAC-SHA256 of the timestamp, a dot, the ID, a dot and the exact body bytes. Preserve the ID and bytes on retries.</p>
+            </details>
+            {source.managed && !editing && !rotate && <button className="cta" onClick={() => setRotate(source.id)}>Rotate secret</button>}
+            {rotate === source.id && <>
+              <p>The current key will stop working immediately. Update your sender after rotating.</p>
+              {error && <p role="alert">{error}</p>}
+              <div className="source-buttons">
+                <button className="primary" disabled={busy} onClick={() => void save()}>Replace secret</button>
+                <button className="cta" disabled={busy} onClick={() => { setRotate(''); setError('') }}>Cancel</button>
+              </div>
+            </>}
+          </article>
+        ))}
+      </div>
+    </section>
   )
 }
