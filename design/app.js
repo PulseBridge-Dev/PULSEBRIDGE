@@ -358,6 +358,7 @@ function preview() {
     '>Queue replay</button></div></form>'
   $('replay').showModal()
   $('close').focus()
+  $('close').onclick = () => $('replay').close()
   $('review-form').onsubmit = (e) => {
     e.preventDefault()
     if (detail.routes[selected][1] !== 'bad') return

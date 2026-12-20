@@ -20,7 +20,7 @@ automate recovery, and provide AI-powered incident analysis.
 - Python
 - FastAPI
 - React
-- PostgreSQL
+- MongoDB Atlas (PyMongo)
 - Redis
 - RabbitMQ
 - Docker
@@ -106,6 +106,47 @@ Open [the static demo](design/index.html) locally in a browser. Expand **Try two
 **Join pilot** prepares a public GitHub issue draft for the PulseBridge team. Review the text before posting. Use a project name, webhook source and non-critical test description. Arrange email exchange privately after the team replies.
 
 The [CI workflow](.github/workflows/ci.yml) runs on pushes and pull requests. It builds the React frontend with Node 24, checks the static demo script, and runs the backend suite on Python 3.13.
+
+## Day 6 — MongoDB Atlas setup
+
+PulseBridge uses **MongoDB Atlas** with the official synchronous **PyMongo** driver (`pymongo` + `python-dotenv`) and FastAPI `lifespan` connection management.
+
+### 1. Atlas database user & network access
+1. In MongoDB Atlas, create a **Database User** (SCRAM / password auth) with read/write access to your target database (for example, `pulsebridge`).
+2. Under **Network Access**, add your current IP address (or the restricted CIDR for your dev/staging environment).
+
+### 2. Environment configuration
+Copy `backend/.env.example` to `backend/.env` (never commit `backend/.env`):
+
+```ini
+MONGODB_URI=mongodb+srv://<username>:<password>@<cluster>.mongodb.net/?appName=PulseBridge
+MONGODB_DATABASE=pulsebridge
+```
+
+When `MONGODB_URI` is present, FastAPI connects to Atlas on startup, verifies connectivity with a `ping` command using the MongoDB Stable API (`ServerApi("1")`), ensures indexes, and closes the client on shutdown.
+
+### 3. Install dependencies, initialize indexes, and seed demo data
+Run from the `PULSEBRIDGE` repository root:
+
+```powershell
+backend\.venv\Scripts\python.exe -m pip install -r backend\requirements-dev.txt
+backend\.venv\Scripts\python.exe -m backend.db
+backend\.venv\Scripts\python.exe -m backend.seed
+```
+
+- `python -m backend.db` initializes collections and idempotent indexes (`projects`, `endpoints`, `events`, `deliveries`, `outbox`, `replay_idempotency`, `replay_audits`).
+- `python -m backend.seed` idempotently upserts the `PulseBridge Demo` project, 3 endpoints (`Orders API`, `Team chat`, `CRM sync`), 3 demo events (`evt_104`, `evt_103`, `evt_102`), and 5 demo deliveries using `$setOnInsert` so existing replay state is preserved across repeated runs.
+
+### 4. Schema evolution (no Alembic)
+MongoDB is schemaless at the storage engine level and does **not** use Alembic migrations. Instead:
+- Index changes are declared explicitly and idempotently in [backend/db.py](backend/db.py) (`ensure_indexes`).
+- Document shape updates use additive, backward-compatible fields and idempotent upserts/backfills rather than destructive table alterations.
+
+### 5. Run backend tests & start the server
+```powershell
+backend\.venv\Scripts\python.exe -m pytest backend\tests -v
+backend\.venv\Scripts\python.exe -m uvicorn backend.main:app --host 127.0.0.1 --port 8000
+```
 
 ## Vision
 
