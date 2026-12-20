@@ -1,0 +1,62 @@
+"""An ephemeral HTTP receiver for synthetic delivery tests only."""
+
+from contextlib import contextmanager
+from hashlib import sha256
+from http.client import HTTPConnection
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from threading import Thread
+
+from backend import worker
+
+ROUTES = {
+    "https://orders.example.org/payment": ("/orders", 204),
+    "https://chat.example.org/payment": ("/team-chat", 200),
+}
+
+
+@contextmanager
+def success_receiver():
+    receipts = []
+    codes = dict(ROUTES.values())
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            size = int(self.headers.get("Content-Length", 0))
+            if self.path not in codes or not 0 < size <= 262144:
+                self.send_error(400)
+                return
+            self.connection.settimeout(3)
+            body = self.rfile.read(size)
+            receipts.append({
+                "path": self.path,
+                "event_id": self.headers.get("X-PB-Event-ID"),
+                "operation_key": self.headers.get("Idempotency-Key"),
+                "attempt_id": self.headers.get("X-PB-Attempt-ID"),
+                "content_type": self.headers.get("Content-Type"),
+                "body_hash": sha256(body).hexdigest(),
+            })
+            self.send_response(codes[self.path])
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    with HTTPServer(("127.0.0.1", 0), Handler) as server:
+        thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+        thread.start()
+
+        def transport(url, raw, operation, event_id, hosts, attempt_id):
+            # No caller-controlled network address. Use the worker's real request encoder.
+            path, _ = ROUTES[url]
+            conn = HTTPConnection(*server.server_address, timeout=4)
+            try:
+                return worker.post_delivery(conn, path, raw, operation, event_id, attempt_id)
+            finally:
+                conn.close()
+
+        try:
+            yield transport, receipts
+        finally:
+            server.shutdown()
+            thread.join()

@@ -22,7 +22,7 @@ Use separate credentials and stores for the sandbox, staging and pilot. Keep the
 | React, TypeScript, Vite, Tailwind CSS, TanStack Query | Dashboard, shared design and API state. Introduce styling and query libraries when their first component needs them. | Day 1 onward |
 | FastAPI, Pydantic, Uvicorn | Typed backend routes, validation and local server with generated OpenAPI | Day 1 |
 | MongoDB Atlas and async PyMongo | Durable events, jobs, attempts, membership and indexes | Day 6 |
-| Python worker and HTTPX | HTTP delivery, deadlines, retry scheduling and recording outcomes | Day 11 |
+| Python worker with http.client and TLS | Send to approved HTTPS receivers, enforce deadlines and record attempts. The local sender uses HTTPX. | Day 11 |
 | Docker Compose | Repeatable local API, worker and fake receiver environment | Day 6, after installation if needed |
 | Clerk | Managed sign-in. PulseBridge keeps workspace invitations and project membership in its own database. | Day 21 |
 | Render | Static public demo, static dashboard, FastAPI web service, background worker connected to Atlas | Static site on Day 5, live sandbox on Day 19 |
@@ -101,7 +101,7 @@ npm.cmd run dev -- --host 127.0.0.1
 
 | Day | Rudranil builds | Debdut builds | Try it before finishing |
 | --- | --- | --- | --- |
-| 11 | Delivery and attempt timeline | Single worker lease, HTTP client and a controlled success receiver | Send the payment. Orders and Team Chat each log one successful attempt. |
+| [11](../README.md#verify-a-payment-delivery-locally) | Delivery and attempt timeline | Single worker lease, HTTP client and a controlled success receiver | Send the payment. Orders and Team Chat each log one successful attempt. |
 | 12 | Retry countdown and next-attempt label | Bounded retries with backoff for eligible outcomes and durable retry deadlines | Return a temporary error on a deduplicating receiver. See a scheduled retry and eventual success. |
 | 13 | Unknown outcome explanation and blocked review | Record ambiguous outcomes and define the recovery decision policy | Controlled CRM saves the synthetic change then drops its response. Observe one effect and a blocked replay. |
 | 14 | Review dialog, reason field and replay receipt | Eligibility preview and transactional replay with an idempotency key, audit record and recheck on write | Correct the confirmed rejection in the fixture, click twice and get one replay job for CRM |

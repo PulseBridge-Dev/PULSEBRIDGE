@@ -117,12 +117,34 @@ $event.deliveries | Select-Object destination_name, delivery_id, status, attempt
 
 A missing or inaccessible event returns the same HTTP 404. The server scopes events and deliveries to its configured project. Attempt summaries use known outcomes and omit raw receiver text, headers and payloads. An unknown outcome requires a receiver check before any resend.
 
+### Verify a payment delivery locally
+
+Open **Events → Open event → Delivery timeline**. Each row is one recorded attempt. Expand a row to match its attempt ID with the receiver log. A queued destination has no attempts yet. **Refresh event** reads the latest results.
+
+| HTTP header | Meaning |
+| --- | --- |
+| `X-PB-Event-ID` | PulseBridge event ID, shared by all destinations for one accepted event |
+| `Idempotency-Key` | Operation key, stable across retries and replays for the same destination |
+| `X-PB-Attempt-ID` | Unique per send. Use this value to locate the corresponding timeline entry. |
+
+To verify the Day 11 payment without sending a webhook outside the machine, use a running **local MongoDB replica set**. Substitute its loopback port below. Run from the repository root with the development dependencies installed.
+
+```powershell
+$env:PB_TEST_ATLAS = '0'
+$env:PB_TEST_MONGO_PORT = '27047'
+backend/.venv/Scripts/python.exe -m pytest backend/tests/test_intake_mongo.py -k worker_controlled_payment -s -q
+```
+
+The test signs one synthetic `payment.confirmed` event, submits it twice and runs six competing worker calls. The [test receiver](backend/tests/controlled_receiver.py) binds an ephemeral loopback port and records IDs and a payload hash. Expect one Orders 204 receipt and one Team Chat 200 receipt, each matching the API’s attempt ID. The test removes its disposable database and closes the receiver. It does not populate your normal dashboard.
+
+The [worker](backend/worker.py) claims each due job with a 90-second lease. It records the destination result and job state in one MongoDB transaction. A lost lease leaves the outcome uncertain. The next worker preserves the original attempt ID, records an interruption and skips the resend. Check the receiver before taking further action.
+
 ### Connect a real application
 
 1. Open [Sources](http://localhost:5173/#sources) on the computer running the API. Choose **Connect a source**. Enter your project, sending application and one to three public HTTPS receivers. Each source sends every accepted event to its own destinations. Use unique destination names within the project. Only enable retries for a receiver that enforces the Idempotency-Key header.
 2. Save and copy the webhook URL and one-time signing secret. Store the secret on the sending server. Rotation invalidates the previous secret immediately. Never put these credentials in Vite. The URL points to your local API. Hosted senders require a reachable protected API before they can connect.
 3. Your application should POST the exact JSON bytes with a string event_type to the displayed URL. Use a stable X-PB-Event-ID (1–128 ASCII letters, digits, underscores or hyphens), X-PB-Timestamp (Unix seconds) and X-PB-Signature (lowercase HMAC-SHA256 hex over timestamp, dot, event ID, dot and the body bytes). Keep the same ID and bytes on retries and sign again with a fresh timestamp. HTTP 202 means queued.
-4. Review the receiver contract before starting dispatch. The generic worker posts the original JSON with Idempotency-Key and X-PB-Event-ID. It does not translate provider formats or attach arbitrary authorization headers. Use only approved endpoints that accept this contract. Set PB_DELIVERY_HOSTS in the backend environment to a comma-separated list of exact approved hostnames without schemes or paths. Start the worker from the repository root with `backend/.venv/Scripts/python.exe -m backend.worker` only when ready to send pending jobs. Stop it with Ctrl+C.
+4. Review the receiver contract before starting dispatch. The generic worker posts the original JSON with the three correlation headers above. It does not translate provider formats or attach arbitrary authorization headers. Use only approved endpoints that accept this contract. Set PB_DELIVERY_HOSTS in the backend environment to a comma-separated list of exact approved hostnames without schemes or paths. Start the worker from the repository root with `backend/.venv/Scripts/python.exe -m backend.worker` only when ready to send pending jobs. Stop it with Ctrl+C.
 5. Refresh Events and expand **Intake receipt** to compare the original event ID, acceptance time and queued destinations with their current results. A matching retry retains the original receipt and gets a fresh request ID. Older records without a receipt still show their delivery history. Inspect delivery attempts. Successful 2xx responses complete the delivery. An eligible 429 schedules another attempt after 60 seconds, then 120 seconds. Ambiguous outcomes require investigation. A confirmed rejection can be reviewed and replayed individually.
 
 The local API uses PB_PAYLOAD_KEY in backend/.env to encrypt payloads, destination URLs and generated signing secrets. Preserve a secure backup. Losing the key also loses the automatic workspace selection. A fresh installation needs a unique Fernet key before setup. To generate one locally, use `backend/.venv/Scripts/python.exe -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"`. Do not replace an existing key. PB_PROJECT_ID, PB_SOURCE_ID and PB_SIGNING_SECRET are optional for legacy manually configured sources. Leave them unset for dashboard provisioning.

@@ -1,5 +1,6 @@
 """Run in a disposable database on Atlas or a loopback replica set."""
 
+import asyncio
 import os
 import secrets
 from concurrent.futures import ThreadPoolExecutor
@@ -260,7 +261,6 @@ def test_dashboard_setup(storage, monkeypatch):
 
 
 def test_worker_success_retry_and_uncertainty(storage, monkeypatch):
-    import asyncio
     from backend.worker import process
     from backend.db import load_mongo_settings, create_mongo_client
 
@@ -280,7 +280,7 @@ def test_worker_success_retry_and_uncertainty(storage, monkeypatch):
 
         seen = []
         codes = iter([429, None, 204])
-        def send(url, payload, operation, event_id, hosts):
+        def send(url, payload, operation, event_id, hosts, attempt_id):
             assert url == target["url"] and payload == raw
             seen.append(operation)
             return next(codes)
@@ -309,6 +309,8 @@ def test_worker_success_retry_and_uncertainty(storage, monkeypatch):
             outcomes = [a["outcome"] for a in delivery["attempts"]]
             if delivery["status"] == "delivered":
                 assert outcomes == ["rate_limited", "accepted"]
+                assert [a["trigger"] for a in delivery["attempts"]] == ["initial", "retry"]
+                assert len({a["attempt_id"] for a in delivery["attempts"]}) == 2
                 assert delivery["attempts"][0]["next_retry_at"].endswith("Z")
             else:
                 assert outcomes == ["timeout"]
@@ -513,3 +515,138 @@ def test_event_detail_legacy_record_and_unavailable_store(storage):
         unavailable = client.get(path)
         assert unavailable.status_code == 503
         assert unavailable.json()["error"]["request_id"] == unavailable.headers["x-request-id"]
+
+
+def test_worker_controlled_payment_and_competing_leases(storage):
+    import hashlib
+    from datetime import datetime
+    from backend.tests.controlled_receiver import ROUTES as receivers, success_receiver
+
+    db, key, cipher = storage
+    db.sources.update_one({"_id": "src_checkout"}, {"$set": {"endpoint_ids": list(ROUTES[:2])}})
+    for endpoint, name, url in zip(ROUTES[:2], ("Orders", "Team Chat"), receivers):
+        db.endpoints.update_one({"_id": endpoint}, {"$set": {
+            "name": name, "org_id": "org_demo", "config_version": 1,
+            "destination_encrypted": cipher.encrypt(url.encode()),
+        }})
+    raw = b'{"event_type":"payment.confirmed","amount":4200}'
+    signed = signed_body("day11_payment", key, raw)
+    with TestClient(create_app()) as api, success_receiver() as (send, receipts):
+        result = api.post(URL, content=raw, headers=signed)
+        assert result.status_code == 202
+        event_id = result.json()["event_id"]
+        assert api.post(URL, content=raw, headers=signed).json()["duplicate"]
+        assert sum(run_workers(cipher, send, 6)) == 2
+        assert run_workers(cipher, send, 1) == [False]
+        assert counts(db) == [1, 2, 2]
+        assert len(receipts) == 2
+        assert db.outbox.count_documents({
+            "status": "completed", "lease": {"$exists": False}, "lease_until": {"$exists": False},
+        }) == 2
+        event = api.get("/v1/events/" + event_id).json()
+        by_name = {d["destination_name"]: d for d in event["deliveries"]}
+        assert set(by_name) == {"Orders", "Team Chat"}
+        assert len({r["attempt_id"] for r in receipts}) == 2
+        for name, (path, status) in zip(("Orders", "Team Chat"), receivers.values()):
+            delivery = by_name[name]
+            assert delivery["status"] == "delivered"
+            attempt, = delivery["attempts"]
+            assert attempt["outcome"] == "accepted" and attempt["http_status"] == status
+            assert attempt["attempt_number"] == 1 and attempt["trigger"] == "initial"
+            assert attempt["latency_ms"] >= 0 and attempt["started_at"].endswith("Z")
+            assert datetime.fromisoformat(attempt["finished_at"]) >= datetime.fromisoformat(attempt["started_at"])
+            assert {
+                "path": path, "event_id": event_id, "operation_key": delivery["operation_key"],
+                "attempt_id": attempt["attempt_id"], "content_type": "application/json",
+                "body_hash": hashlib.sha256(raw).hexdigest(),
+            } in receipts
+            print(name, status, attempt["attempt_id"], "one matching receipt")
+
+
+def run_workers(cipher, transport, count):
+    from backend.db import create_mongo_client
+    from backend.worker import process
+
+    async def run():
+        settings = load_mongo_settings()
+        client = create_mongo_client(settings.uri)
+        try:
+            return await asyncio.gather(*(
+                process(client[settings.database], "proj_integration", cipher, set(), transport)
+                for _ in range(count)
+            ))
+        finally:
+            await client.close()
+
+    return asyncio.run(run())
+
+
+def test_worker_expired_lease_keeps_attempt_identity_without_resend(storage):
+    from datetime import datetime, timedelta, timezone
+
+    db, key, cipher = storage
+    raw, headers = signed_sample("expired", key)
+    with TestClient(create_app()) as api:
+        eid = api.post(URL, content=raw, headers=headers).json()["event_id"]
+        db.outbox.update_many({}, {"$set": {"status": "blocked"}})
+        started = datetime.now(timezone.utc).replace(microsecond=0) - timedelta(minutes=2)
+        db.outbox.update_one({}, {"$set": {
+            "status": "sending", "lease": "lost", "lease_until": started + timedelta(seconds=90),
+            "attempt_id": "att_interrupted", "started_at": started,
+        }})
+        assert run_workers(cipher, lambda *a: pytest.fail("uncertain delivery was resent"), 1) == [True]
+        event = api.get("/v1/events/" + eid).json()
+        delivery, = [d for d in event["deliveries"] if d["status"] == "outcome_unknown"]
+        attempt, = delivery["attempts"]
+        assert attempt["attempt_id"] == "att_interrupted"
+        assert attempt["outcome"] == "interrupted"
+        assert attempt["started_at"] == started.strftime("%Y-%m-%dT%H:%M:%SZ")
+        assert attempt["latency_ms"] is None and attempt["finished_at"] is None
+        preview = api.get("/v1/deliveries/" + delivery["delivery_id"] + "/preview").json()
+        assert not preview["eligible"] and "lease expired" in preview["blockers"][0]
+
+
+def test_worker_replay_has_new_attempt_and_stable_operation_key(storage):
+    db, key, cipher = storage
+    db.sources.update_one({"_id": "src_checkout"}, {"$set": {"endpoint_ids": [ROUTES[0]]}})
+    db.endpoints.update_one({"_id": ROUTES[0]}, {"$set": {
+        "org_id": "org_demo", "config_version": 1,
+        "destination_encrypted": cipher.encrypt(b"https://orders.example.org/payment"),
+    }})
+    seen = []
+
+    def respond(url, body, operation, event_id, hosts, attempt_id):
+        seen.append((operation, attempt_id))
+        return 400 if len(seen) == 1 else 204
+
+    with TestClient(create_app()) as api:
+        raw, headers = signed_sample("recovery", key)
+        receipt = api.post(URL, content=raw, headers=headers).json()
+        assert run_workers(cipher, respond, 1) == [True]
+        delivery_id = receipt["destinations"][0]["delivery_id"]
+        replay = api.post(
+            f"/v1/deliveries/{delivery_id}/replay",
+            headers={"Idempotency-Key": "day11-replay"},
+            json={"reason": "Mapping corrected", "expected_generation": 1},
+        )
+        assert replay.status_code == 202
+        assert run_workers(cipher, respond, 2).count(True) == 1
+        delivery, = api.get("/v1/events/" + receipt["event_id"]).json()["deliveries"]
+        assert delivery["status"] == "delivered"
+        assert [a["trigger"] for a in delivery["attempts"]] == ["initial", "replay"]
+        assert [a["attempt_number"] for a in delivery["attempts"]] == [1, 2]
+        assert seen[0][0] == seen[1][0] == delivery["operation_key"]
+        assert seen[0][1] != seen[1][1]
+
+
+def test_worker_skips_stale_generation_and_foreign_jobs(storage):
+    db, key, cipher = storage
+    raw, headers = signed_sample("stale", key)
+    with TestClient(create_app()) as api:
+        assert api.post(URL, content=raw, headers=headers).status_code == 202
+        db.outbox.update_one({}, {"$set": {"project_id": "elsewhere"}})
+        db.deliveries.update_many({}, {"$inc": {"generation": 1}})
+        assert sum(run_workers(cipher, lambda *a: pytest.fail("stale job sent"), 4)) == 2
+        assert db.outbox.count_documents({"status": "blocked", "lease": {"$exists": False}}) == 2
+        assert db.outbox.count_documents({"project_id": "elsewhere", "status": "pending"}) == 1
+        assert db.deliveries.count_documents({"attempts": []}) == 3
