@@ -1,17 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
-import { deliveryStatusLabels, type DeliveryStatus, type EventSummary } from './events'
+import { deliveryStatusLabels, type AttemptSummary, type DeliveryStatus, type EventSummary } from './events'
 import { api } from './api'
+import { AttemptEvidence, DeliveryTimeline, attemptLabels } from './DeliveryTimeline'
 
-type AttemptRecord = {
-  id: string
-  outcome: string
-  http_status: number | null
-  duration_ms: number | null
-  attempted_at: string
-  summary: string
-  retryAt?: string | null
-  number?: number
-}
 type AuditReceipt = {
   replay_id: string
   reason: string
@@ -26,7 +17,7 @@ type DeliveryRecord = {
   version: number
   generation: number
   auditReceipt?: AuditReceipt
-  attempts: AttemptRecord[]
+  attempts: AttemptSummary[]
 }
 type EventDetail = {
   receipt: EventSummary['receipt']
@@ -73,27 +64,9 @@ function fromApi(event: EventSummary): EventDetail {
       operationKey: d.operation_key,
       version: d.config_version,
       generation: d.generation,
-      attempts: d.attempts.map((a) => ({
-        id: a.attempt_id,
-        number: a.attempt_number,
-        outcome: a.outcome,
-        http_status: a.http_status,
-        duration_ms: a.latency_ms,
-        attempted_at: a.started_at,
-        summary: a.evidence,
-        retryAt: a.next_retry_at,
-      })),
+      attempts: d.attempts,
     })),
   }
-}
-
-const attemptLabels: Record<string, string> = {
-  accepted: 'Accepted',
-  rejected: 'Rejected',
-  rate_limited: 'Rate limited',
-  timeout: 'Timed out',
-  network_error: 'Network error',
-  replay_queued: 'Replay queued',
 }
 
 const utcClock = new Intl.DateTimeFormat('en-GB', {
@@ -130,14 +103,14 @@ function timestamp(value: string) {
   return eventDate.format(date) + ' · ' + utcClock.format(date) + ' UTC'
 }
 
-function attemptSummary(attempts: AttemptRecord[]) {
+function attemptSummary(attempts: AttemptSummary[]) {
   const latest = attempts.at(-1)
   if (!latest) return 'No attempts yet'
   const parts = [
     attempts.length === 1 ? '1 attempt' : attempts.length + ' attempts',
     latest.http_status ? 'HTTP ' + latest.http_status : attemptLabels[latest.outcome],
   ]
-  if (latest.duration_ms !== null) parts.push(latest.duration_ms + ' ms')
+  if (latest.latency_ms !== null) parts.push(latest.latency_ms + ' ms')
   return parts.join(' · ')
 }
 
@@ -199,8 +172,8 @@ function EventCard({
           </ul>
         </details>
       )}
+      {standalone && <DeliveryTimeline deliveries={event.deliveries} />}
       {event.deliveries.map((delivery) => {
-        const latest = delivery.attempts.at(-1)
         const canReview =
           (delivery.status === 'rejected' || delivery.status === 'outcome_unknown')
         return (
@@ -246,28 +219,15 @@ function EventCard({
             ) : (
               <ol className="attempts">
                 {delivery.attempts.map((attempt) => (
-                  <li key={attempt.id}>
+                  <li key={attempt.attempt_id}>
                     <strong>
-                      {attempt.number && <>Attempt #{attempt.number} · </>}
+                      Attempt #{attempt.attempt_number} ·{' '}
                       {attemptLabels[attempt.outcome] ?? attempt.outcome}
                       {attempt.http_status !== null &&
                         ` · HTTP ${attempt.http_status}`}
                     </strong>
-                    <p>{attempt.summary}</p>
-                    <small>
-                      <time dateTime={attempt.attempted_at}>
-                        {timestamp(attempt.attempted_at)}
-                      </time>{' '}
-                      {attempt.duration_ms !== null && (
-                        <> · {attempt.duration_ms} ms</>
-                      )}
-                    </small>
-                    {attempt.retryAt && (
-                      <p>
-                        {attempt === latest && delivery.status === 'pending' ? 'Next retry' : 'Retry scheduled'}{' '}
-                        <time dateTime={attempt.retryAt}>{timestamp(attempt.retryAt)}</time>
-                      </p>
-                    )}
+                    {attempt.latency_ms !== null && <small> · {attempt.latency_ms} ms</small>}
+                    <AttemptEvidence attempt={attempt} delivery={delivery} />
                   </li>
                 ))}
               </ol>
@@ -371,6 +331,11 @@ function EventResults({ eventId, position }: {
       previewRequest.current?.abort()
     }
   }, [cursors, status, eventId, standalone, revision])
+
+  function refreshResults() {
+    setLoading(true)
+    setRevision(n => n + 1)
+  }
 
   function navigate(history: string[], filter: DeliveryStatus | '' = status) {
     setLoading(true)
@@ -534,7 +499,7 @@ function EventResults({ eventId, position }: {
     <div className="detail-navigation">
       <a href="#events">← Back to events</a>
       {!missing && !error && <button type="button" className="cta" disabled={loading}
-        onClick={() => setRevision(n => n + 1)}>Refresh event</button>}
+        onClick={refreshResults}>Refresh event</button>}
     </div>
   ) : (
     <div className="event-toolbar">
@@ -591,7 +556,7 @@ function EventResults({ eventId, position }: {
           <h2>{standalone ? 'Event unavailable' : 'Events unavailable'}</h2>
           <p>Check the API and database connection, then retry this page.</p>
           {requestId && <small>Request ID {requestId}</small>}
-          <button className="cta" onClick={() => setRevision(n => n + 1)}>Try again</button>
+          <button className="cta" onClick={refreshResults}>Try again</button>
         </div>
       ) : !selected ? (
         <div className="card connection" role="status">
