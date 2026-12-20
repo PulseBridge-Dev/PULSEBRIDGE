@@ -97,8 +97,25 @@ The API reads the configured database and never seeds data at startup. The works
 
 - `GET /healthz` checks process liveness. `GET /readyz` pings the configured MongoDB database.
 - `GET /v1/events` returns events for the configured project with delivery attempts and no payload bytes. Use `limit` (1–100, default 50) and optional `status` to match any delivery. Pass the `X-Next-Cursor` header value as `cursor` for the next older page with the same filter.
+- `GET /v1/events/{event_id}` reads one event by its internal receipt ID. [Open an event](#inspect-a-single-event) to see the original queue state and each destination’s latest result.
 - `GET /v1/sources` returns source and destination names and status without signing credentials.
 - `POST /v1/events/{endpoint_id}` accepts signed JSON for the active source. The two delivery replay endpoints use the selected project and delivery ID.
+
+### Inspect a single event
+
+1. Open [Events](http://localhost:5173/#events), select a card, then choose **Open event**. Bookmark the resulting `#events/<event_id>` link. It works even if the event has moved off the first page.
+2. Expand **Intake receipt** for the original queued destinations. Expand a destination to inspect its own delivery ID, operation key, HTTP results, timing and retry history. Earlier events may have no saved receipt.
+3. Choose **Refresh event** to read the current database state. **Back to events** returns to the previous filter and page during the same visit.
+
+Use the `event_id` returned by signed intake. The sender’s `external_event_id` and the source ID identify different records.
+
+```powershell
+$eventId = Read-Host 'Event ID from the HTTP 202 receipt'
+$event = Invoke-RestMethod "http://127.0.0.1:8000/v1/events/$eventId"
+$event.deliveries | Select-Object destination_name, delivery_id, status, attempts
+```
+
+A missing or inaccessible event returns the same HTTP 404. The server scopes events and deliveries to its configured project. Attempt summaries use known outcomes and omit raw receiver text, headers and payloads. An unknown outcome requires a receiver check before any resend.
 
 ### Connect a real application
 

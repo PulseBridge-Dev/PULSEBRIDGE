@@ -64,4 +64,6 @@ An invalid or mismatched cursor returns 400. An unknown status or an out-of-rang
 
 The list reflects live data. Newer arrivals do not shift the boundary for older pages. Delivery states can change between requests, so refresh for the current view. Project membership and hosted authentication remain separate work. Keep this workspace local.
 
-**Day 10 handoff.** Add a project-scoped event detail route and test direct lookups from another project. Preserve the original receipt and the separate delivery histories when opening an event by ID.
+**[Day 10 follow-up](../README.md#inspect-a-single-event).** Select a card and choose **Open event**. The dashboard reads one event with `GET /v1/events/{event_id}`. The original receipt and separate destination histories stay visible. A lookup from another project returns 404.
+
+To run the Day 10 checks with the same local replica set variables as above, use `backend/.venv/Scripts/python.exe -m pytest backend/tests/test_intake_mongo.py -k event_detail -q`.

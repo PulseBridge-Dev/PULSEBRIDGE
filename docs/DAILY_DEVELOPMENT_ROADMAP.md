@@ -95,7 +95,7 @@ npm.cmd run dev -- --host 127.0.0.1
 | 7 | Source credentials screen design and signed sender instructions | Generic signed intake validator and a repo-owned sample sender | A valid fixture passes. Missing or invalid signing data fails before storage. |
 | 8 | Receipt view with the event identifier and queued status | Commit event, per-destination deliveries and jobs together, with scoped idempotency | Send the same event twice. Get the same receipt and one job per destination. |
 | [9](DAY_09_EVENT_HISTORY.md) | API-backed recent events and loading, empty and error states | Project-scoped list query with cursor and status filter | Insert several events, filter them and page without duplicates |
-| 10 | Event detail showing each destination separately | Detail route and scoped event lookup with database integration tests | Send the fictional payment and see three queued destinations |
+| [10](../README.md#inspect-a-single-event) | Event detail showing each destination separately | Detail route and scoped event lookup with database integration tests | Send the fictional payment and see three queued destinations |
 
 ## Week 3 · Deliver, retry and safely replay
 
