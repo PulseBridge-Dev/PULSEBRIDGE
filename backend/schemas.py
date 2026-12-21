@@ -18,16 +18,20 @@ AttemptOutcome = Literal[
     "rejected",
     "timeout",
     "network_error",
+    "interrupted",
 ]
 
 
 class AttemptSummary(BaseModel):
     attempt_id: str = Field(..., examples=["att_104_crm_2"])
     attempt_number: int = Field(..., ge=1, examples=[2])
+    trigger: Literal["initial", "retry", "replay"] | None = None
+    finished_at: datetime | None = None
     outcome: AttemptOutcome = Field(..., examples=["timeout"])
     http_status: int | None = Field(default=None, ge=100, le=599, examples=[None])
     latency_ms: int | None = Field(default=None, ge=0, examples=[5000])
     started_at: datetime = Field(..., examples=["2026-12-16T10:00:36Z"])
+    retry_reason: Literal["receiver", "backoff", "exhausted", "expired", "disabled", "out_of_range"] | None = None
     next_retry_at: datetime | None = Field(default=None, examples=[None])
     evidence: str = Field(..., examples=["Timed out after 5000 ms; remote outcome unknown."])
 
