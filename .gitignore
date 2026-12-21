@@ -1,7 +1,15 @@
-# Environment files
+# Private environment files and local credentials
 .env
 .env.*
+*.env
+*.env.*
+.envrc
 !.env.example
+*.key
+*.p12
+*.pfx
+*.pem
+secrets/
 
 # Python
 .venv/
@@ -16,8 +24,10 @@ dist/
 *.tsbuildinfo
 
 # Logs and OS / Office temp files
+# Workspace scratch files, caches and generated previews
+/tmp/*
+!/tmp/.gitignore
 *.log
 ~$*
 .DS_Store
 Thumbs.db
-frontend/node_modules/

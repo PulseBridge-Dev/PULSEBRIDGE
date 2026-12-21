@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -24,7 +24,7 @@ class MongoConnectionError(RuntimeError):
 
 @dataclass(frozen=True)
 class MongoSettings:
-    uri: str
+    uri: str = field(repr=False)
     database: str
 
 
@@ -60,19 +60,19 @@ def create_mongo_client(uri: str) -> AsyncMongoClient:
             serverSelectionTimeoutMS=5000,
             connectTimeoutMS=5000,
         )
-    except PyMongoError as exc:
+    except PyMongoError:
         raise MongoConnectionError(
             "Could not initialize MongoDB Atlas client. Check MONGODB_URI and network access."
-        ) from exc
+        ) from None
 
 
 async def ping_database(client: AsyncMongoClient) -> None:
     try:
         await client.admin.command("ping")
-    except PyMongoError as exc:
+    except PyMongoError:
         raise MongoConnectionError(
             "Could not connect to MongoDB Atlas (ping failed). Check network access and credentials."
-        ) from exc
+        ) from None
 
 
 async def ensure_indexes(db: AsyncDatabase) -> dict[str, list[str]]:
@@ -102,6 +102,10 @@ async def ensure_indexes(db: AsyncDatabase) -> dict[str, list[str]]:
 
     created["events"] = [
         await db["events"].create_index(
+            [("project_id", ASCENDING), ("created_at", DESCENDING), ("event_id", DESCENDING)],
+            name="idx_events_project_page",
+        ),
+        await db["events"].create_index(
             [("project_id", ASCENDING), ("event_id", ASCENDING)],
             name="uniq_event_project_idempotency",
             unique=True,
@@ -113,6 +117,10 @@ async def ensure_indexes(db: AsyncDatabase) -> dict[str, list[str]]:
     ]
 
     created["deliveries"] = [
+        await db["deliveries"].create_index(
+            [("project_id", ASCENDING), ("event_id", ASCENDING), ("_id", ASCENDING)],
+            name="idx_deliveries_project_event",
+        ),
         await db["deliveries"].create_index(
             [("event_id", ASCENDING), ("endpoint_id", ASCENDING)],
             name="uniq_delivery_event_endpoint",

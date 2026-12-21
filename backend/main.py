@@ -1,5 +1,8 @@
 import logging
+import os
 import re
+from pathlib import Path
+from urllib.parse import urlsplit
 from contextlib import asynccontextmanager
 from http import HTTPStatus
 from typing import Literal
@@ -8,22 +11,47 @@ from uuid import uuid4
 from fastapi import FastAPI, Header, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from fastapi.middleware.cors import CORSMiddleware
+from dotenv import dotenv_values
 from pydantic import BaseModel
+from pymongo.errors import PyMongoError
 from pymongo.asynchronous.database import AsyncDatabase
 from starlette.exceptions import HTTPException
 
 if __package__:
     from . import db as mongo_db_module
-    from . import schemas
+    from . import intake, schemas, workspace, provision
     from .replay_store import InMemoryReplayStore, MongoReplayStore, ReplayStore
 else:  # uvicorn main:app --app-dir backend
     import db as mongo_db_module
-    import schemas
+    import intake, schemas, workspace, provision
     from replay_store import InMemoryReplayStore, MongoReplayStore, ReplayStore
 
 CLIENT_TRACE = re.compile(r"[A-Za-z0-9._-]{1,128}")
 REQUEST_ID_HEADER = "X-Request-ID"
 logger = logging.getLogger("pulsebridge.api")
+
+
+def frontend_origins() -> list[str]:
+    value = os.getenv("FRONTEND_URL")
+    if value is None:
+        value = dotenv_values(Path(__file__).with_name(".env")).get(
+            "FRONTEND_URL", "http://localhost:5173"
+        )
+    origin = (value or "").strip().rstrip("/")
+    parsed = urlsplit(origin)
+    if (
+        parsed.scheme not in {"http", "https"}
+        or not parsed.hostname or parsed.username is not None
+        or "*" in origin or any(c.isspace() for c in origin)
+        or origin != f"{parsed.scheme}://{parsed.netloc}"
+    ):
+        raise ValueError("FRONTEND_URL must be a single HTTP or HTTPS origin")
+    port = parsed.port
+    if parsed.hostname in {"localhost", "127.0.0.1"}:
+        suffix = f":{port}" if port else ""
+        return [f"{parsed.scheme}://{host}{suffix}" for host in ("localhost", "127.0.0.1")]
+    return [origin]
 
 
 class HealthResponse(BaseModel):
@@ -85,33 +113,25 @@ async def handle_unexpected_error(request: Request, _exc: Exception) -> JSONResp
     return error_response(request, 500, "INTERNAL_SERVER_ERROR", "An unexpected error occurred.")
 
 
-def draft_examples() -> schemas.DraftExamplesResponse:
-    return schemas.DraftExamplesResponse(
-        event=schemas.EventSummary.model_config["json_schema_extra"]["examples"][0],
-        replay_preview=schemas.ReplayPreviewResponse.model_config["json_schema_extra"]["examples"][0],
-        replay_receipt=schemas.ReplayReceipt.model_config["json_schema_extra"]["examples"][0],
-    )
-
-
 def create_app(
     *,
     mongo_db: AsyncDatabase | None = None,
     use_mongo: bool | None = None,
 ) -> FastAPI:
-    initial_store: ReplayStore = (
-        MongoReplayStore(mongo_db) if mongo_db is not None else InMemoryReplayStore.seeded()
-    )
+    initial_store = None
+    if mongo_db is not None:
+        initial_store = MongoReplayStore(mongo_db)
+    elif use_mongo is False:
+        # Only explicitly isolated tests request this store.
+        initial_store = InMemoryReplayStore.seeded()
 
     @asynccontextmanager
     async def lifespan(application: FastAPI):
         client = None
-        if mongo_db is not None:
-            await mongo_db_module.ensure_indexes(mongo_db)
-        else:
-            should_connect_mongo = use_mongo is True or (
-                use_mongo is None and mongo_db_module.has_mongo_uri()
-            )
-            if should_connect_mongo:
+        try:
+            if mongo_db is not None:
+                await mongo_db_module.ensure_indexes(mongo_db)
+            elif use_mongo is not False:
                 settings = mongo_db_module.load_mongo_settings()
                 client = mongo_db_module.create_mongo_client(settings.uri)
                 await mongo_db_module.ping_database(client)
@@ -119,8 +139,13 @@ def create_app(
                 await mongo_db_module.ensure_indexes(database)
                 application.state.mongo_client = client
                 application.state.mongo_db = database
-                application.state.replay_store = MongoReplayStore(database)
-        try:
+                project = await provision.restore(application.state, workspace.configured_project())
+                application.state.project = project
+                if project:
+                    if not await database.projects.find_one({"_id": project}, {"_id": 1}):
+                        raise RuntimeError("Configured project was not found in MongoDB")
+                    application.state.replay_store = MongoReplayStore(database, project)
+                    application.state.sources.update(await intake.configured_sources(database, project))
             yield
         finally:
             if client is not None:
@@ -136,15 +161,48 @@ def create_app(
             Exception: handle_unexpected_error,
         },
     )
+    @application.exception_handler(PyMongoError)
+    async def storage_error(request: Request, exc: PyMongoError):
+        return error_response(request, 503, "STORAGE_UNAVAILABLE", "Database unavailable.")
+
+    application.state.setup_key = None
+    application.state.project = None
+    application.state.sources = {}
     application.state.mongo_client = None
     application.state.mongo_db = mongo_db
     application.state.replay_store = initial_store
 
+    origins = frontend_origins()
+    application.state.frontend_origins = origins
+    application.add_middleware(
+        CORSMiddleware,
+        allow_origins=origins,
+        allow_methods=["GET", "POST"],
+        allow_headers=[
+            "Content-Type", "Idempotency-Key", "X-Request-ID",
+            "X-PB-Event-ID", "X-PB-Timestamp", "X-PB-Signature", "X-PB-Setup",
+        ],
+        expose_headers=["X-Request-ID", "X-Correlation-ID", "X-Intake-Request-ID", "Retry-After", "X-Next-Cursor"],
+    )
     application.middleware("http")(assign_request_id)
     application.get("/healthz", summary="Check API health")(health)
-    application.get(
-        "/v1/draft/examples", summary="Inspect draft Day 3 schema examples", tags=["Draft schemas"]
-    )(draft_examples)
+    application.include_router(workspace.router)
+    application.include_router(provision.router)
+
+    application.post(
+        "/v1/events/{endpoint_id}", status_code=202, tags=["Intake"],
+        summary="Verify a signed event and atomically queue its deliveries",
+        openapi_extra={
+            "parameters": [
+                {"in": "header", "name": header, "required": True, "schema": {"type": "string"}}
+                for header in ("X-PB-Event-ID", "X-PB-Timestamp", "X-PB-Signature")
+            ],
+            "requestBody": {"required": True, "content": {"application/json": {"schema": {
+                "type": "object", "required": ["event_type"],
+                "properties": {"event_type": {"type": "string", "example": "payment.confirmed"}},
+            }}}},
+        },
+    )(intake.receive)
 
     @application.get(
         "/v1/deliveries/{delivery_id}/preview",
@@ -154,6 +212,8 @@ def create_app(
     )
     async def preview_replay(delivery_id: str, request: Request) -> schemas.ReplayPreviewResponse:
         store: ReplayStore = request.app.state.replay_store
+        if store is None:
+            raise HTTPException(404)
         return await store.preview(delivery_id)
 
     @application.post(
@@ -170,6 +230,8 @@ def create_app(
         idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
     ) -> schemas.ReplayReceipt:
         store: ReplayStore = request.app.state.replay_store
+        if store is None:
+            raise HTTPException(404)
         return await store.queue_replay(
             delivery_id=delivery_id,
             reason=payload.reason,

@@ -216,11 +216,12 @@ class InMemoryReplayStore:
 
 
 class MongoReplayStore:
-    def __init__(self, db: AsyncDatabase) -> None:
+    def __init__(self, db: AsyncDatabase, project: str | None = None) -> None:
+        self._scope = {"project_id": project} if project else {}
         self._db = db
 
     async def preview(self, delivery_id: str) -> schemas.ReplayPreviewResponse:
-        doc = await self._db["deliveries"].find_one({"_id": delivery_id})
+        doc = await self._db["deliveries"].find_one({"_id": delivery_id, **self._scope})
         if doc is None:
             raise HTTPException(status_code=404, detail="Delivery not found.")
         return _build_preview(
@@ -241,7 +242,7 @@ class MongoReplayStore:
         idempotency_key: str,
         request_id: str,
     ) -> schemas.ReplayReceipt:
-        existing_delivery = await self._db["deliveries"].find_one({"_id": delivery_id})
+        existing_delivery = await self._db["deliveries"].find_one({"_id": delivery_id, **self._scope})
         if existing_delivery is None:
             raise HTTPException(status_code=404, detail="Delivery not found.")
 
@@ -263,32 +264,21 @@ class MongoReplayStore:
 
         queued_at = datetime.now(timezone.utc)
         replay_id = f"rpl_{uuid4().hex[:12]}"
-        queued_attempt = {
-            "attempt_id": replay_id,
-            "attempt_number": len(existing_delivery.get("attempts", [])) + 1,
-            "outcome": "replay_queued",
-            "http_status": None,
-            "latency_ms": None,
-            "started_at": queued_at,
-            "next_retry_at": None,
-            "evidence": f"Replay queued ({replay_id}) · Reason: {cleaned_reason}",
-        }
-
         updated = await self._db["deliveries"].find_one_and_update(
             {
                 "_id": delivery_id,
+                **self._scope,
                 "status": "rejected",
                 "generation": expected_generation,
             },
             {
                 "$set": {"status": "replay_queued", "updated_at": queued_at},
                 "$inc": {"generation": 1},
-                "$push": {"attempts": queued_attempt},
             },
             return_document=ReturnDocument.AFTER,
         )
         if updated is None:
-            latest = await self._db["deliveries"].find_one({"_id": delivery_id})
+            latest = await self._db["deliveries"].find_one({"_id": delivery_id, **self._scope})
             if latest is None:
                 raise HTTPException(status_code=404, detail="Delivery not found.")
             if latest["status"] != "rejected":
