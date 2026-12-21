@@ -102,7 +102,7 @@ npm.cmd run dev -- --host 127.0.0.1
 | Day | Rudranil builds | Debdut builds | Try it before finishing |
 | --- | --- | --- | --- |
 | [11](../README.md#verify-a-payment-delivery-locally) | Delivery and attempt timeline | Single worker lease, HTTP client and a controlled success receiver | Send the payment. Orders and Team Chat each log one successful attempt. |
-| 12 | Retry countdown and next-attempt label | Bounded retries with backoff for eligible outcomes and durable retry deadlines | Return a temporary error on a deduplicating receiver. See a scheduled retry and eventual success. |
+| [12](../README.md#automatic-retries-and-countdowns) | Retry countdown and next-attempt label | Bounded retries with backoff for eligible outcomes and durable retry deadlines | Return a temporary error on a deduplicating receiver. See a scheduled retry and eventual success. |
 | 13 | Unknown outcome explanation and blocked review | Record ambiguous outcomes and define the recovery decision policy | Controlled CRM saves the synthetic change then drops its response. Observe one effect and a blocked replay. |
 | 14 | Review dialog, reason field and replay receipt | Eligibility preview and transactional replay with an idempotency key, audit record and recheck on write | Correct the confirmed rejection in the fixture, click twice and get one replay job for CRM |
 | 15 | Delivery refresh and stale data indicator | Worker heartbeat, lease recovery and attempt correlation | Restart the worker during a controlled run. Reconcile accepted IDs and inspect the full timeline. |
