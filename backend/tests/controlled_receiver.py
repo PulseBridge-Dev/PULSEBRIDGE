@@ -15,7 +15,8 @@ ROUTES = {
 
 
 @contextmanager
-def success_receiver():
+def success_receiver(*, retry_after=None):
+    applied = set()
     receipts = []
     codes = dict(ROUTES.values())
 
@@ -35,7 +36,19 @@ def success_receiver():
                 "content_type": self.headers.get("Content-Type"),
                 "body_hash": sha256(body).hexdigest(),
             })
-            self.send_response(codes[self.path])
+            code = codes[self.path]
+            if retry_after is not None:
+                receipt = receipts[-1]
+                key = (self.path, receipt["operation_key"])
+                limited = self.path == "/orders" and sum(r["path"] == self.path for r in receipts) == 1
+                if limited:
+                    code = 429
+                receipt["applied"] = not limited and key not in applied
+                if receipt["applied"]:
+                    applied.add(key)
+            self.send_response(code)
+            if code == 429:
+                self.send_header("Retry-After", str(retry_after))
             self.send_header("Content-Length", "0")
             self.end_headers()
 
