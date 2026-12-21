@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { deliveryStatusLabels, type AttemptSummary, type DeliveryStatus, type EventSummary } from './events'
 import { api } from './api'
+import { RetryNotice, retryDeadline } from './RetryNotice'
 import { AttemptEvidence, DeliveryTimeline, attemptLabels } from './DeliveryTimeline'
 
 type AuditReceipt = {
@@ -116,10 +117,12 @@ function attemptSummary(attempts: AttemptSummary[]) {
 
 function EventCard({
   event,
+  offset,
   standalone,
   onReviewReplay,
 }: {
   event: EventDetail
+  offset: number
   standalone: boolean
   onReviewReplay: (event: EventDetail, delivery: DeliveryRecord) => void
 }) {
@@ -182,6 +185,7 @@ function EventCard({
               <span className="receiver-label">
                 <strong>{delivery.destination}</strong>
                 <small>{attemptSummary(delivery.attempts)}</small>
+                <RetryNotice delivery={delivery} offset={offset} />
               </span>
               <span className={`delivery-status ${delivery.status}`}>
                 {deliveryStatusLabels[delivery.status] ?? delivery.status}
@@ -280,6 +284,8 @@ function EventResults({ eventId, position }: {
   const [missing, setMissing] = useState(false)
   const [requestId, setRequestId] = useState('')
   const [events, setEvents] = useState<EventDetail[]>([])
+  const [clockOffset, setClockOffset] = useState(0)
+  const [stale, setStale] = useState(false)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState(false)
   const [nextCursor, setNextCursor] = useState('')
@@ -287,14 +293,26 @@ function EventResults({ eventId, position }: {
   const cursor = cursors[page - 1]
   const detailsRef = useRef<HTMLDivElement>(null)
   const previewRequest = useRef<AbortController | null>(null)
+  const dialogRef = useRef<HTMLDialogElement | null>(null)
 
   useEffect(() => {
     const controller = new AbortController()
-    async function loadEvents() {
-      setLoading(true)
-      setError(false)
-      setMissing(false)
-      setRequestId('')
+    let timer: number | undefined
+    function schedule(delay: number) {
+      timer = window.setTimeout(() => void loadEvents(true), delay)
+    }
+    async function loadEvents(background = false) {
+      if (background && (document.hidden || dialogRef.current?.open)) {
+        schedule(3000)
+        return
+      }
+      if (!background) {
+        setLoading(true)
+        setError(false)
+        setMissing(false)
+        setStale(false)
+        setRequestId('')
+      }
       try {
         if (standalone && !/^[a-zA-Z0-9_-]{1,128}$/.test(eventId)) {
           setMissing(true)
@@ -313,20 +331,37 @@ function EventResults({ eventId, position }: {
           }
           throw Error()
         }
+        const serverTime = Date.parse(response.headers.get('X-PB-Server-Time') ?? '')
+        const offset = Number.isFinite(serverTime) ? serverTime - Date.now() : 0
         const result = await response.json()
         if (standalone && result.event_id !== eventId) throw Error()
         const records: EventSummary[] = standalone ? [result] : result
         if (controller.signal.aborted) return
-        setEvents(records.map(fromApi))
+        const pageEvents = records.map(fromApi)
+        setEvents(pageEvents)
+        setClockOffset(offset)
+        setStale(false)
         setNextCursor(response.headers.get('X-Next-Cursor') ?? '')
+        // One read per page at the earliest deadline. The worker owns dispatch.
+        const deadlines = pageEvents.flatMap(event => event.deliveries.map(retryDeadline))
+          .filter((time): time is number => time !== null)
+        if (deadlines.length) {
+          const wait = Math.min(...deadlines) - Date.now() - offset
+          schedule(wait > 0 ? Math.min(wait + 300, 2147483647) : 3000)
+        }
       } catch {
-        if (!controller.signal.aborted) setError(true)
+        if (controller.signal.aborted) return
+        if (background) {
+          setStale(true)
+          schedule(10000)
+        } else setError(true)
       } finally {
         if (!controller.signal.aborted) setLoading(false)
       }
     }
     void loadEvents()
     return () => {
+      window.clearTimeout(timer)
       controller.abort()
       previewRequest.current?.abort()
     }
@@ -357,8 +392,6 @@ function EventResults({ eventId, position }: {
   const [reason, setReason] = useState('')
   const [dialogError, setDialogError] = useState<string | null>(null)
   const [banner, setBanner] = useState<string | null>(null)
-  const dialogRef = useRef<HTMLDialogElement | null>(null)
-
   const selected = events.find((e) => e.id === selectedId) ?? events[0]
 
   useEffect(() => {
@@ -534,6 +567,11 @@ function EventResults({ eventId, position }: {
   return (
     <section aria-label={standalone ? "Event details" : "Recent events"}>
       {controls}
+      {stale && !missing && (
+        <p className="retry-stale" role="status">
+          Showing the last saved results. Could not refresh retry status. Checking again shortly.
+        </p>
+      )}
       {banner && (
         <div className="replay-banner" role="status" aria-live="polite">
           <span>{banner}</span>
@@ -618,6 +656,7 @@ function EventResults({ eventId, position }: {
             <EventCard
               key={selected.id}
               event={selected}
+              offset={clockOffset}
               standalone={standalone}
               onReviewReplay={openReviewReplay}
             />

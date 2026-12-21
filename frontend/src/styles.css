@@ -1053,3 +1053,41 @@ summary {
   .attempt-evidence dl { grid-template-columns: 1fr; gap: 2px; }
   .attempt-evidence dt { margin-top: 6px; }
 }
+
+.retry-notice, .retry-stop {
+  margin-left: 24px;
+  margin-top: 6px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--warning);
+}
+.retry-notice {
+  display: grid;
+  justify-items: start;
+  gap: 4px;
+  color: var(--foreground);
+}
+.retry-clock {
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+}
+.retry-notice time {
+  color: var(--muted);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+.retry-stale {
+  color: var(--warning);
+  margin: 10px 0;
+}
+.pb-setup .pb-transient { padding-left: 28px; }
+@media (max-width: 560px) {
+  .delivery summary:has(.retry-notice, .retry-stop) {
+    flex-wrap: wrap;
+    align-items: start;
+  }
+  .delivery summary:has(.retry-notice, .retry-stop) .delivery-status {
+    margin-left: 24px;
+    max-width: none;
+  }
+}

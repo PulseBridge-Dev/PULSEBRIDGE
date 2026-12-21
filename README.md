@@ -139,13 +139,37 @@ The test signs one synthetic `payment.confirmed` event, submits it twice and run
 
 The [worker](backend/worker.py) claims each due job with a 90-second lease. It records the destination result and job state in one MongoDB transaction. A lost lease leaves the outcome uncertain. The next worker preserves the original attempt ID, records an interruption and skips the resend. Check the receiver before taking further action.
 
+### Automatic retries and countdowns
+
+In **Sources**, enable retries only for a receiver that deduplicates requests by `Idempotency-Key`. Each send gets a new `X-PB-Attempt-ID`. The operation key stays the same so the receiver can recognize a payment it already processed.
+
+| Receiver setting | Eligible results | Automatic retries per job |
+| --- | --- | --- |
+| Deduplication unchecked | None | None |
+| Deduplication checked | HTTP 429 | Two, after 60 and 120 seconds respectively |
+| Extended retries checked as well | HTTP 408, 429, 5xx or a lost response | Four, with a random delay between zero and 5, 10, 20 or 40 seconds respectively |
+
+Both modes honor a later `Retry-After` value in seconds or as an HTTP date. The [retry policy](backend/retry.py) stops when the limit is reached, the receiver delay is outside the supported range or the next attempt would reach a recorded payload expiry. Check interrupted sends against the receiver's records before any replay.
+
+Open **Events** and select the payment. Each pending destination shows its next attempt number, UTC deadline and countdown. MongoDB retains the deadline across restarts. The browser checks for results when the countdown ends. **Due** means the worker still needs to report a result. Keep the worker running as described below. Closing the browser has no effect on delivery.
+
+Run these tests from the repository root with the local replica set described above. Substitute your loopback port.
+
+```powershell
+$env:PB_TEST_ATLAS = '0'
+$env:PB_TEST_MONGO_PORT = '27047'
+backend/.venv/Scripts/python.exe -m pytest backend/tests/test_retry.py backend/tests/test_intake_mongo.py -k "retry or transient" -q
+```
+
+The controlled receiver test advances a test clock to just before a 95-second deadline, then to the deadline itself. Four workers compete for one retry. Orders returns 429 then 204, and Team Chat receives only its original request.
+
 ### Connect a real application
 
 1. Open [Sources](http://localhost:5173/#sources) on the computer running the API. Choose **Connect a source**. Enter your project, sending application and one to three public HTTPS receivers. Each source sends every accepted event to its own destinations. Use unique destination names within the project. Only enable retries for a receiver that enforces the Idempotency-Key header.
 2. Save and copy the webhook URL and one-time signing secret. Store the secret on the sending server. Rotation invalidates the previous secret immediately. Never put these credentials in Vite. The URL points to your local API. Hosted senders require a reachable protected API before they can connect.
 3. Your application should POST the exact JSON bytes with a string event_type to the displayed URL. Use a stable X-PB-Event-ID (1–128 ASCII letters, digits, underscores or hyphens), X-PB-Timestamp (Unix seconds) and X-PB-Signature (lowercase HMAC-SHA256 hex over timestamp, dot, event ID, dot and the body bytes). Keep the same ID and bytes on retries and sign again with a fresh timestamp. HTTP 202 means queued.
 4. Review the receiver contract before starting dispatch. The generic worker posts the original JSON with the three correlation headers above. It does not translate provider formats or attach arbitrary authorization headers. Use only approved endpoints that accept this contract. Set PB_DELIVERY_HOSTS in the backend environment to a comma-separated list of exact approved hostnames without schemes or paths. Start the worker from the repository root with `backend/.venv/Scripts/python.exe -m backend.worker` only when ready to send pending jobs. Stop it with Ctrl+C.
-5. Refresh Events and expand **Intake receipt** to compare the original event ID, acceptance time and queued destinations with their current results. A matching retry retains the original receipt and gets a fresh request ID. Older records without a receipt still show their delivery history. Inspect delivery attempts. Successful 2xx responses complete the delivery. An eligible 429 schedules another attempt after 60 seconds, then 120 seconds. Ambiguous outcomes require investigation. A confirmed rejection can be reviewed and replayed individually.
+5. Refresh Events and expand **Intake receipt** to compare the original event ID, acceptance time and queued destinations with their current results. A matching retry retains the original receipt and gets a fresh request ID. Older records without a receipt still show their delivery history. Inspect delivery attempts. Successful 2xx responses complete the delivery. Review [automatic retries and countdowns](#automatic-retries-and-countdowns) for the configured limits and timing. Investigate unresolved outcomes before replaying. A confirmed rejection can be reviewed and replayed individually.
 
 The local API uses PB_PAYLOAD_KEY in backend/.env to encrypt payloads, destination URLs and generated signing secrets. Preserve a secure backup. Losing the key also loses the automatic workspace selection. A fresh installation needs a unique Fernet key before setup. To generate one locally, use `backend/.venv/Scripts/python.exe -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"`. Do not replace an existing key. PB_PROJECT_ID, PB_SOURCE_ID and PB_SIGNING_SECRET are optional for legacy manually configured sources. Leave them unset for dashboard provisioning.
 
