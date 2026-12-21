@@ -11,14 +11,16 @@ from backend import worker
 ROUTES = {
     "https://orders.example.org/payment": ("/orders", 204),
     "https://chat.example.org/payment": ("/team-chat", 200),
+    "https://crm.example.org/payment": ("/crm", 200),
 }
 
 
 @contextmanager
-def success_receiver(*, retry_after=None):
+def success_receiver(*, retry_after=None, drop_response_paths=()):
     applied = set()
     receipts = []
     codes = dict(ROUTES.values())
+    drop_paths = set(drop_response_paths)
 
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self):
@@ -28,17 +30,27 @@ def success_receiver(*, retry_after=None):
                 return
             self.connection.settimeout(3)
             body = self.rfile.read(size)
-            receipts.append({
+            receipt = {
                 "path": self.path,
                 "event_id": self.headers.get("X-PB-Event-ID"),
                 "operation_key": self.headers.get("Idempotency-Key"),
                 "attempt_id": self.headers.get("X-PB-Attempt-ID"),
                 "content_type": self.headers.get("Content-Type"),
                 "body_hash": sha256(body).hexdigest(),
-            })
+            }
+            receipts.append(receipt)
+            if self.path in drop_paths:
+                key = (self.path, receipt["operation_key"])
+                receipt["applied"] = key not in applied
+                if receipt["applied"]:
+                    applied.add(key)
+                receipt["response_dropped"] = True
+                # Simulate saving the change, then dropping the HTTP response before headers.
+                self.close_connection = True
+                self.connection.close()
+                return
             code = codes[self.path]
             if retry_after is not None:
-                receipt = receipts[-1]
                 key = (self.path, receipt["operation_key"])
                 limited = self.path == "/orders" and sum(r["path"] == self.path for r in receipts) == 1
                 if limited:

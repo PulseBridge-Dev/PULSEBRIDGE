@@ -26,7 +26,7 @@ class _FakeCollection:
         self.indexes: list[dict[str, Any]] = []
 
     async def create_index(
-        self, keys: list[tuple[str, int]], *, name: str, unique: bool = False
+        self, keys: list[tuple[str, int]], *, name: str, unique: bool = False, **kwargs: Any
     ) -> str:
         for existing in self.indexes:
             if existing["name"] == name:
@@ -40,7 +40,7 @@ class _FakeCollection:
                 return False
         return True
 
-    async def find_one(self, filt: dict[str, Any]) -> dict[str, Any] | None:
+    async def find_one(self, filt: dict[str, Any], session: Any = None) -> dict[str, Any] | None:
         for doc in self.docs:
             if self._matches(doc, filt):
                 return deepcopy(doc)
@@ -64,7 +64,7 @@ class _FakeCollection:
             return len(self.docs)
         return sum(1 for doc in self.docs if self._matches(doc, filt))
 
-    async def insert_one(self, doc: dict[str, Any]) -> None:
+    async def insert_one(self, doc: dict[str, Any], session: Any = None) -> None:
         copy = deepcopy(doc)
         for existing in self.docs:
             if "_id" in copy and existing.get("_id") == copy["_id"]:
@@ -72,7 +72,7 @@ class _FakeCollection:
         self.docs.append(copy)
 
     async def update_one(
-        self, filt: dict[str, Any], update: dict[str, Any], *, upsert: bool = False
+        self, filt: dict[str, Any], update: dict[str, Any], *, upsert: bool = False, session: Any = None
     ) -> _UpdateResult:
         for doc in self.docs:
             if self._matches(doc, filt):
@@ -93,6 +93,7 @@ class _FakeCollection:
         update: dict[str, Any],
         *,
         return_document: Any = None,
+        session: Any = None,
     ) -> dict[str, Any] | None:
         for doc in self.docs:
             if self._matches(doc, filt):
@@ -108,9 +109,40 @@ class _FakeCollection:
         return None
 
 
+class _FakeSession:
+    def __init__(self, db: _FakeDatabase) -> None:
+        self._db = db
+
+    async def __aenter__(self) -> _FakeSession:
+        return self
+
+    async def __aexit__(self, *args: object) -> None:
+        return None
+
+    async def with_transaction(self, fn: Any, write_concern: Any = None) -> Any:
+        snapshot = {
+            name: deepcopy(col.docs) for name, col in self._db._collections.items()
+        }
+        try:
+            return await fn(self)
+        except Exception:
+            for name, docs in snapshot.items():
+                self._db._collections[name].docs = docs
+            raise
+
+
+class _FakeDBClient:
+    def __init__(self, db: _FakeDatabase) -> None:
+        self._db = db
+
+    def start_session(self) -> _FakeSession:
+        return _FakeSession(self._db)
+
+
 class _FakeDatabase:
     def __init__(self) -> None:
         self._collections: dict[str, _FakeCollection] = {}
+        self.client = _FakeDBClient(self)
 
     def __getitem__(self, name: str) -> _FakeCollection:
         if name not in self._collections:
@@ -177,6 +209,8 @@ def test_collection_and_index_initialization() -> None:
         "outbox",
         "replay_idempotency",
         "replay_audits",
+        "worker_heartbeats",
+        "sandbox_runs",
     }
     assert any(
         idx["name"] == "uniq_project_slug" and idx["unique"]

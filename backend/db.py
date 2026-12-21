@@ -172,6 +172,30 @@ async def ensure_indexes(db: AsyncDatabase) -> dict[str, list[str]]:
         ),
     ]
 
+    created["worker_heartbeats"] = [
+        await db["worker_heartbeats"].create_index(
+            [("worker_id", ASCENDING)],
+            name="uniq_worker_heartbeat_id",
+            unique=True,
+        ),
+        await db["worker_heartbeats"].create_index(
+            [("project_id", ASCENDING), ("last_heartbeat_at", DESCENDING)],
+            name="idx_worker_heartbeats_project_updated",
+        ),
+    ]
+
+    created["sandbox_runs"] = [
+        await db["sandbox_runs"].create_index(
+            [("session_hash", ASCENDING), ("expires_at", DESCENDING)],
+            name="idx_sandbox_runs_session_expires",
+        ),
+        await db["sandbox_runs"].create_index(
+            [("expires_at", ASCENDING)],
+            name="ttl_sandbox_runs_expires_at",
+            expireAfterSeconds=0,
+        ),
+    ]
+
     return created
 
 

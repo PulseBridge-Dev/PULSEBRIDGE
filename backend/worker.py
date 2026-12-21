@@ -1,6 +1,7 @@
 """Opt-in delivery worker for the configured local project."""
 import asyncio
 import http.client
+import logging
 import os
 import socket
 import ssl
@@ -12,6 +13,7 @@ from uuid import uuid4
 
 from cryptography.fernet import Fernet, InvalidToken
 from pymongo import ReturnDocument
+from pymongo.errors import PyMongoError
 from pymongo.write_concern import WriteConcern
 
 from . import db, workspace
@@ -20,10 +22,44 @@ from .retry import RetryPlan, plan_retry
 
 LEASE_SECONDS = 90
 REQUEST_TIMEOUT = 25
+logger = logging.getLogger("pulsebridge.worker")
 
 
 def utc_now():
     return datetime.now(timezone.utc)
+
+
+async def record_heartbeat(
+    database,
+    worker_id: str,
+    project_id: str | None = None,
+    *,
+    status: str = "running",
+    now: datetime | None = None,
+) -> bool:
+    """Persist a single durable heartbeat document per worker without failing delivery loops."""
+    timestamp = now or utc_now()
+    doc: dict[str, object] = {
+        "worker_id": worker_id,
+        "last_heartbeat_at": timestamp,
+        "status": status,
+        "updated_at": timestamp,
+    }
+    if project_id is not None:
+        doc["project_id"] = project_id
+    try:
+        await database.worker_heartbeats.update_one(
+            {"_id": worker_id},
+            {
+                "$set": doc,
+                "$setOnInsert": {"_id": worker_id, "created_at": timestamp},
+            },
+            upsert=True,
+        )
+        return True
+    except (PyMongoError, OSError) as exc:
+        logger.warning("Worker heartbeat update failed worker_id=%s: %s", worker_id, type(exc).__name__)
+        return False
 
 
 def post_delivery(conn, path, raw, operation, event_id, attempt_id):
@@ -205,12 +241,14 @@ async def run():
         raise SystemExit("Set PB_DELIVERY_HOSTS to exact approved receiver hostnames before sending.")
     key = os.environ["PB_PAYLOAD_KEY"].encode()
     project = workspace.configured_project() or managed_id(key)
+    worker_id = os.getenv("PB_WORKER_ID", "").strip() or f"wrk_{uuid4().hex[:12]}"
     client = db.create_mongo_client(settings.uri)
     try:
         database = client[settings.database]
         await db.ping_database(client)
         cipher = Fernet(key)
         while True:
+            await record_heartbeat(database, worker_id, project, status="running")
             if not await process(database, project, cipher, hosts):
                 await asyncio.sleep(3)
     finally:

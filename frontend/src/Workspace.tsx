@@ -1,4 +1,5 @@
 import { Sources } from './Sources'
+import { SandboxRunner } from './SandboxRunner'
 import { api } from './api'
 import { Appearance, Brand } from './Site'
 import { EventExplorer } from './EventExplorer'
@@ -50,6 +51,7 @@ export function Workspace({ page }: { page: string }) {
 
   const eventId = page.startsWith('events/') ? page.slice('events/'.length) : undefined
   const sources = page === 'sources'
+  const sandbox = page === 'sandbox'
   const overview = page === 'overview'
   const eventTitle = eventId === undefined ? 'Events' : 'Event details'
   return (
@@ -69,6 +71,9 @@ export function Workspace({ page }: { page: string }) {
           <a href="#sources" aria-current={sources ? 'page' : undefined}>
             Sources
           </a>
+          <a href="#sandbox" aria-current={sandbox ? 'page' : undefined}>
+            Sandbox
+          </a>
         </nav>
         <Appearance />
         <a className="cta" href={import.meta.env.API_DOCS_URL}>API docs</a>
@@ -80,14 +85,16 @@ export function Workspace({ page }: { page: string }) {
             {statusLabels[health]}
           </span>
         </div>
-        <h1>{overview ? 'Overview' : sources ? 'Sources' : eventTitle}</h1>
+        <h1>{overview ? 'Overview' : sources ? 'Sources' : sandbox ? 'Sandbox' : eventTitle}</h1>
         {eventId === undefined && (
           <p>
             {overview
               ? 'Check the database connection and inspect recent deliveries.'
               : sources
                 ? 'Connect a sending application and choose where its events go.'
-                : 'Select an event to preview its deliveries. Choose Open event for a direct link.'}
+                : sandbox
+                  ? 'Run isolated, fixture-only webhook recovery scenarios in this browser session.'
+                  : 'Select an event to preview its deliveries, inspect unknown outcomes by operation key, or open a direct link.'}
           </p>
         )}
         {overview ? (
@@ -131,6 +138,8 @@ export function Workspace({ page }: { page: string }) {
           </section>
         ) : sources ? (
           <Sources />
+        ) : sandbox ? (
+          <SandboxRunner />
         ) : (
           <EventExplorer eventId={eventId} />
         )}
