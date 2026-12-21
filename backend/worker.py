@@ -6,18 +6,42 @@ import socket
 import ssl
 from datetime import datetime, timedelta, timezone
 from ipaddress import ip_address
+from time import monotonic
 from urllib.parse import urlsplit
 from uuid import uuid4
 
-from cryptography.fernet import Fernet
+from cryptography.fernet import Fernet, InvalidToken
 from pymongo import ReturnDocument
 from pymongo.write_concern import WriteConcern
 
 from . import db, workspace
 from .provision import Target, managed_id
+from .retry import RetryPlan, plan_retry
+
+LEASE_SECONDS = 90
+REQUEST_TIMEOUT = 25
 
 
-def send(url, raw, operation, event_id, hosts):
+def utc_now():
+    return datetime.now(timezone.utc)
+
+
+def post_delivery(conn, path, raw, operation, event_id, attempt_id):
+    """Issue one POST without retrying a lost response."""
+    try:
+        conn.request("POST", path, body=raw, headers={
+            "Content-Type": "application/json",
+            "Idempotency-Key": operation,
+            "X-PB-Event-ID": event_id,
+            "X-PB-Attempt-ID": attempt_id,
+        })
+        with conn.getresponse() as response:
+            return response.status, response.getheader("Retry-After")
+    except (OSError, http.client.HTTPException):
+        return None
+
+
+def send(url, raw, operation, event_id, hosts, attempt_id):
     """Pin the connection to a checked public IP. Keep the hostname for TLS."""
     parsed = urlsplit(Target(name="receiver", url=url).url)
     host = parsed.hostname
@@ -35,60 +59,97 @@ def send(url, raw, operation, event_id, hosts):
     try:
         with socket.create_connection((addresses[0][4][0], 443), timeout=8) as sock:
             conn.sock = ssl.create_default_context().wrap_socket(sock, server_hostname=host)
-            try:
-                conn.request("POST", path, body=raw, headers={
-                    "Content-Type": "application/json", "Idempotency-Key": operation,
-                    "X-PB-Event-ID": event_id,
-                })
-                return conn.getresponse().status
-            except (OSError, http.client.HTTPException):
-                # Bytes might already have reached the receiver.
-                return None
+            return post_delivery(conn, path, raw, operation, event_id, attempt_id)
     finally:
         conn.close()
 
 
 async def process(database, project, cipher, hosts, transport=send):
-    now = datetime.now(timezone.utc)
+    now = utc_now()
     token = uuid4().hex
+    # Persist the public correlation ID atomically with the private lease token.
+    # An expired send must keep its identity, even if recovery itself is interrupted.
+    recovering = {"$eq": ["$status", "sending"]}
+    attempt_id = "att_" + uuid4().hex
     job = await database.outbox.find_one_and_update(
         {"project_id": project, "event_type": {"$in": ["delivery.requested", "delivery.replay_requested"]},
          "$or": [{"status": "pending", "due_at": {"$lte": now}},
-                 {"status": "pending", "due_at": {"$exists": False}},
+                 {"status": "pending", "due_at": {"$exists": False}, "retries": {"$in": [None, 0]}},
                  {"status": "sending", "lease_until": {"$lte": now}}]},
-        {"$set": {"status": "sending", "lease": token, "lease_until": now + timedelta(seconds=90)}},
-        sort=[("created_at", 1)], return_document=ReturnDocument.BEFORE,
+        [{"$set": {
+            "status": "sending", "lease": token, "lease_until": now + timedelta(seconds=LEASE_SECONDS),
+            "attempt_id": {"$cond": [recovering, {"$ifNull": ["$attempt_id", attempt_id]}, attempt_id]},
+            "started_at": {"$cond": [recovering, {"$ifNull": ["$started_at", now]}, now]},
+            "interrupted": recovering,
+        }}],
+        sort=[("created_at", 1), ("_id", 1)], return_document=ReturnDocument.AFTER,
     )
     if not job:
         return False
+    owner = {"_id": job["_id"], "project_id": project, "lease": token, "status": "sending"}
+    release = {"lease": "", "lease_until": ""}
     delivery = await database.deliveries.find_one({"_id": job["aggregate_id"], "project_id": project})
-    if not delivery or delivery["status"] not in ("queued", "pending", "replay_queued"):
-        await database.outbox.update_one({"_id": job["_id"], "lease": token},
-                                         {"$set": {"status": "blocked"}})
+    replay = job["event_type"] == "delivery.replay_requested"
+    trigger = "retry" if job.get("retries") else "replay" if replay else "initial"
+    expected = {"initial": "queued", "retry": "pending", "replay": "replay_queued"}[trigger]
+    generation = job.get("payload", {}).get("generation")
+    if not delivery or delivery["status"] != expected or (
+        generation is not None and delivery["generation"] != generation
+    ):
+        await database.outbox.update_one(owner, {"$set": {"status": "blocked"}, "$unset": release})
         return True
     scope = {"project_id": project, "org_id": delivery["org_id"]}
-    target = await database.endpoints.find_one({
-        **scope, "_id": delivery["endpoint_id"], "status": "active",
-        "config_version": delivery["config_version"],
-    })
-    event = await database.events.find_one({**scope, "_id": delivery["event_id"]})
-    attempt = len(delivery.get("attempts", [])) + 1
+    attempt = 1 + max((a.get("attempt_number", 0) for a in delivery.get("attempts", [])), default=0)
     status, outcome, code = "outcome_unknown", "timeout", None
     evidence = "No confirmed response. Verify the operation key before retrying."
-    retry = None
-    if job["status"] != "sending":
+    plan = RetryPlan()
+    retry_after = None
+    sent = False
+    expires_at = None
+    latency_ms = None
+    started_at = job["started_at"]
+    if job["interrupted"]:
+        outcome = "interrupted"
+        evidence = "Lease expired without a confirmed result. Verify the receiver receipt."
+    else:
+        target = await database.endpoints.find_one({
+            **scope, "_id": delivery["endpoint_id"], "status": "active",
+            "config_version": delivery["config_version"],
+        }, {"destination_encrypted": 1, "idempotent": 1, "retry_transient": 1})
+        event = await database.events.find_one(
+            {**scope, "_id": delivery["event_id"]}, {"payload_encrypted": 1, "payload_expires_at": 1},
+        )
         try:
-            if not target or not event or "destination_encrypted" not in target:
+            if not target or not event or "destination_encrypted" not in target or "payload_encrypted" not in event:
                 raise ValueError("Route unavailable")
+            expires_at = workspace.utc(event.get("payload_expires_at"))
+            if expires_at and expires_at <= utc_now():
+                plan = RetryPlan(reason="expired")
+                raise ValueError("Payload expired")
+            if trigger == "retry" and target.get("idempotent") is not True:
+                plan = RetryPlan(reason="disabled")
+                raise ValueError("Retry no longer permitted")
             url = cipher.decrypt(target["destination_encrypted"]).decode()
             raw = cipher.decrypt(event["payload_encrypted"])
-            code = await asyncio.wait_for(
-                asyncio.to_thread(transport, url, raw, delivery["operation_key"], event["_id"], hosts),
-                timeout=25,
-            )
+            started_at = utc_now()
+            # Do not begin a new send if a slow lookup consumed the lease.
+            if started_at + timedelta(seconds=REQUEST_TIMEOUT) >= workspace.utc(job["lease_until"]):
+                raise ValueError("Insufficient lease time")
+            started = monotonic()
+            try:
+                sent = True
+                result = await asyncio.wait_for(
+                    asyncio.to_thread(
+                        transport, url, raw, delivery["operation_key"], event["_id"], hosts, job["attempt_id"],
+                    ),
+                    timeout=REQUEST_TIMEOUT,
+                )
+                code, retry_after = result if isinstance(result, tuple) else (result, None)
+            finally:
+                latency_ms = round((monotonic() - started) * 1000)
         except asyncio.TimeoutError:
             pass
-        except (ValueError, OSError):
+        except (ValueError, OSError, InvalidToken):
             status, outcome, evidence = "rejected", "network_error", "Connection or route check failed before sending."
         if code is not None:
             evidence = f"HTTP {code}"
@@ -96,31 +157,38 @@ async def process(database, project, cipher, hosts, transport=send):
                 status, outcome = "delivered", "accepted"
             elif code == 429:
                 status, outcome = "rejected", "rate_limited"
-                if target.get("idempotent") is True and job.get("retries", 0) < 2:
-                    status = "pending"
-                    retry = datetime.now(timezone.utc) + timedelta(seconds=60 * (2 ** job.get("retries", 0)))
             elif 300 <= code < 500 and code != 408:
                 status, outcome = "rejected", "rejected"
             else:
                 outcome = "network_error"
                 evidence += " with an uncertain outcome. Check the receiver."
-    finished = datetime.now(timezone.utc)
-    record = {"attempt_id": "att_" + token, "attempt_number": attempt,
-              "outcome": outcome, "http_status": code, "started_at": now,
-              "latency_ms": int((finished - now).total_seconds() * 1000),
-              "next_retry_at": retry, "evidence": evidence}
+    finished = utc_now()
+    # A failed preflight, a blocked destination or a lost lease must never
+    # schedule a new send. An HTTP timeout needs explicit deduplication support.
+    if sent and (code is not None or outcome == "timeout"):
+        plan = plan_retry(target, code, job.get("retries", 0), finished, retry_after, expires_at)
+        if plan.due:
+            status = "pending"
+    retry = plan.due
+    record = {
+        "attempt_id": job["attempt_id"], "attempt_number": attempt, "trigger": trigger,
+        "outcome": outcome, "http_status": code, "started_at": started_at,
+        "finished_at": None if job["interrupted"] else finished, "latency_ms": latency_ms,
+        "next_retry_at": retry, "retry_reason": plan.reason, "evidence": evidence,
+    }
 
     async def finish(session):
         changes = {"status": "pending" if retry else "completed", "published_at": None if retry else finished}
         if retry:
             changes["due_at"] = retry
+        clear = release if retry else {**release, "due_at": ""}
         result = await database.outbox.update_one(
-            {"_id": job["_id"], "lease": token, "status": "sending"},
-            {"$set": changes, "$unset": {"lease": "", "lease_until": ""},
+            owner,
+            {"$set": changes, "$unset": clear,
              "$inc": {"retries": int(bool(retry))}}, session=session)
         if result.matched_count:
             saved = await database.deliveries.update_one(
-                {**scope, "_id": delivery["_id"], "generation": delivery["generation"]},
+                {**scope, "_id": delivery["_id"], "generation": delivery["generation"], "status": expected},
                 {"$set": {"status": status, "updated_at": finished}, "$push": {"attempts": record}},
                 session=session)
             if not saved.matched_count:

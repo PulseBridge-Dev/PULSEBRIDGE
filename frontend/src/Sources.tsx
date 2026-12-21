@@ -28,6 +28,25 @@ function CopyField({ label, value }: { label: string; value: string }) {
   )
 }
 
+function RetryOptions({ id }: { id: number }) {
+  const [enabled, setEnabled] = useState(false)
+  return (
+    <>
+      <label className="pb-retry">
+        <input type="checkbox" name={'retry' + id} checked={enabled}
+          onChange={event => setEnabled(event.target.checked)} />
+        This receiver deduplicates by Idempotency-Key. Retry HTTP 429 up to twice.
+      </label>
+      {enabled && (
+        <label className="pb-retry pb-transient">
+          <input type="checkbox" name={'transient' + id} />
+          Use extended retries instead. Allow up to four retries for HTTP 408, 429, 5xx or a lost response.
+        </label>
+      )}
+    </>
+  )
+}
+
 export function Sources() {
   const [data, setData] = useState<Workspace>()
   const [failed, setFailed] = useState(false)
@@ -92,7 +111,10 @@ export function Sources() {
     void save({
       project: data?.project ? null : field('project'),
       name: field('source'),
-      destinations: targets.map(id => ({ name: field('name' + id), url: field('url' + id), idempotent: form.has('retry' + id) })),
+      destinations: targets.map(id => ({
+        name: field('name' + id), url: field('url' + id),
+        idempotent: form.has('retry' + id), retry_transient: form.has('transient' + id),
+      })),
     })
   }
 
@@ -141,10 +163,7 @@ export function Sources() {
             <label>HTTPS URL<input type="url" pattern="https://.+" name={'url' + id} required maxLength={2048} autoComplete="off" /></label>
             {targets.length > 1 && <button type="button" className="cta" aria-label={'Remove destination ' + (i + 1)}
               onClick={() => setTargets(targets.filter(n => n !== id))}>Remove</button>}
-            <label className="pb-retry">
-              <input type="checkbox" name={'retry' + id} />
-              This receiver deduplicates by Idempotency-Key. Retry HTTP 429 up to twice.
-            </label>
+            <RetryOptions id={id} />
           </div>)}
           {targets.length < 3 && <button type="button" className="cta" onClick={() => setTargets([...targets, Math.max(...targets) + 1])}>+ Add destination</button>}
         </fieldset>

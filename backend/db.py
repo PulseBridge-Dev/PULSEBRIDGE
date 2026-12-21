@@ -138,6 +138,11 @@ async def ensure_indexes(db: AsyncDatabase) -> dict[str, list[str]]:
 
     created["outbox"] = [
         await db["outbox"].create_index(
+            [("project_id", ASCENDING), ("status", ASCENDING),
+             ("created_at", ASCENDING), ("_id", ASCENDING)],
+            name="idx_outbox_dispatch_order",
+        ),
+        await db["outbox"].create_index(
             [("status", ASCENDING), ("created_at", ASCENDING)],
             name="idx_outbox_status_created",
         ),

@@ -12,6 +12,7 @@ export type AttemptOutcome =
   | 'rejected'
   | 'timeout'
   | 'network_error'
+  | 'interrupted'
 
 export interface AttemptSummary {
   attempt_id: string
@@ -20,6 +21,9 @@ export interface AttemptSummary {
   http_status: number | null
   latency_ms: number | null
   started_at: string
+  finished_at?: string | null
+  trigger?: 'initial' | 'retry' | 'replay' | null
+  retry_reason?: 'backoff' | 'receiver' | 'disabled' | 'expired' | 'exhausted' | 'out_of_range' | null
   next_retry_at: string | null
   evidence: string
 }

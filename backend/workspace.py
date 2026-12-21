@@ -146,6 +146,7 @@ async def recent_events(
     if len(events) > limit:
         events.pop()
         response.headers["X-Next-Cursor"] = next_cursor(project, status, events[-1])
+    response.headers["X-PB-Server-Time"] = datetime.now(timezone.utc).isoformat()
     return events
 
 
@@ -173,15 +174,17 @@ async def event_detail(
     if not events:
         raise HTTPException(404)
     response.headers["Cache-Control"] = "no-store"
+    response.headers["X-PB-Server-Time"] = datetime.now(timezone.utc).isoformat()
     return events[0]
 
 
 # Derive display text from known outcomes. Never echo arbitrary receiver evidence.
 ATTEMPT_EVIDENCE = {
+    "interrupted": "Worker lease expired. Check the receiver for this attempt ID before resending.",
     "accepted": "The receiver accepted this delivery.",
     "rejected": "The receiver rejected this delivery.",
     "rate_limited": "The receiver asked PulseBridge to slow down.",
-    "timeout": "No confirmed response. Check the receiver before retrying.",
+    "timeout": "No confirmed response. Check the receiver for this operation key.",
     "network_error": "Delivery could not be confirmed. Check the receiver and connection.",
 }
 
@@ -217,7 +220,8 @@ async def read_events(
                           "attempts.attempt_id": 1, "attempts.attempt_number": 1,
                           "attempts.outcome": 1, "attempts.http_status": 1,
                           "attempts.latency_ms": 1, "attempts.started_at": 1,
-                          "attempts.next_retry_at": 1}},
+                          "attempts.retry_reason": 1,
+                          "attempts.trigger": 1, "attempts.finished_at": 1, "attempts.next_retry_at": 1}},
         ],
         "as": "deliveries",
     }})
@@ -239,6 +243,7 @@ async def read_events(
                 {
                     **attempt,
                     "started_at": utc(attempt["started_at"]),
+                    "finished_at": utc(attempt.get("finished_at")),
                     "next_retry_at": utc(attempt.get("next_retry_at")),
                     "evidence": ATTEMPT_EVIDENCE[attempt["outcome"]],
                 }

@@ -182,7 +182,7 @@ def create_app(
             "Content-Type", "Idempotency-Key", "X-Request-ID",
             "X-PB-Event-ID", "X-PB-Timestamp", "X-PB-Signature", "X-PB-Setup",
         ],
-        expose_headers=["X-Request-ID", "X-Correlation-ID", "X-Intake-Request-ID", "Retry-After", "X-Next-Cursor"],
+        expose_headers=["X-Request-ID", "X-Correlation-ID", "X-Intake-Request-ID", "Retry-After", "X-Next-Cursor", "X-PB-Server-Time"],
     )
     application.middleware("http")(assign_request_id)
     application.get("/healthz", summary="Check API health")(health)

@@ -45,6 +45,7 @@ class Named(BaseModel):
 
 class Target(Named):
     idempotent: bool = False
+    retry_transient: bool = False
     url: str = Field(min_length=9, max_length=2048, repr=False)
 
     @field_validator("url")
@@ -106,6 +107,8 @@ async def provision(data: Setup, request: Request, response: Response):
     cipher = Fernet(state.setup_key)
     if bool(data.project) == bool(state.project):
         raise HTTPException(409)
+    if any(item.retry_transient and not item.idempotent for item in data.destinations):
+        raise HTTPException(422)
     names = {item.name.casefold() for item in data.destinations}
     urls = {item.url for item in data.destinations}
     if min(len(names), len(urls)) != len(data.destinations):
@@ -136,7 +139,8 @@ async def provision(data: Setup, request: Request, response: Response):
         await db.sources.insert_one(source, session=session)
         await db.endpoints.insert_many([
             {**scope, "_id": route, "name": item.name, "config_version": 1,
-             "idempotent": item.idempotent, "destination_encrypted": cipher.encrypt(item.url.encode())}
+             "idempotent": item.idempotent, "retry_transient": item.retry_transient,
+             "destination_encrypted": cipher.encrypt(item.url.encode())}
             for item, route in zip(data.destinations, routes)
         ], session=session)
         return source

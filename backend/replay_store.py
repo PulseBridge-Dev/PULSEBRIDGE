@@ -47,13 +47,18 @@ def _build_preview(
     operation_key: str,
     config_version: int,
     generation: int,
+    last_outcome: str | None = None,
 ) -> schemas.ReplayPreviewResponse:
     if status == "rejected":
         eligible = True
         blockers: list[str] = []
     elif status == "outcome_unknown":
         eligible = False
-        blockers = ["Previous attempt timed out; verify receiver receipt before replaying."]
+        explanation = {
+            "timeout": "The previous attempt timed out.",
+            "interrupted": "The worker lease expired before a result was recorded.",
+        }.get(last_outcome, "The outcome is unknown.")
+        blockers = [f"{explanation} Verify the receiver receipt before replaying."]
     elif status == "replay_queued":
         eligible = False
         blockers = ["A replay is already queued for this delivery."]
@@ -147,7 +152,9 @@ class InMemoryReplayStore:
         delivery = self.deliveries.get(delivery_id)
         if delivery is None:
             raise HTTPException(status_code=404, detail="Delivery not found.")
+        # The in-memory demo's unknown outcome is the CRM timeout fixture.
         return _build_preview(
+            last_outcome="timeout",
             delivery_id=delivery.delivery_id,
             destination_name=delivery.destination_name,
             status=delivery.status,
@@ -224,7 +231,9 @@ class MongoReplayStore:
         doc = await self._db["deliveries"].find_one({"_id": delivery_id, **self._scope})
         if doc is None:
             raise HTTPException(status_code=404, detail="Delivery not found.")
+        attempts = doc.get("attempts", [])
         return _build_preview(
+            last_outcome=attempts[-1].get("outcome") if attempts else None,
             delivery_id=doc["_id"],
             destination_name=doc["destination_name"],
             status=doc["status"],
@@ -308,6 +317,7 @@ class MongoReplayStore:
                     "event_id": updated["event_id"],
                     "endpoint_id": updated["endpoint_id"],
                     "operation_key": updated["operation_key"],
+                    "generation": updated["generation"],
                     "reason": cleaned_reason,
                 },
                 "status": "pending",
