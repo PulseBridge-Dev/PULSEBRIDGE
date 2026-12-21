@@ -31,6 +31,7 @@ class AttemptSummary(BaseModel):
     http_status: int | None = Field(default=None, ge=100, le=599, examples=[None])
     latency_ms: int | None = Field(default=None, ge=0, examples=[5000])
     started_at: datetime = Field(..., examples=["2026-12-16T10:00:36Z"])
+    retry_reason: Literal["receiver", "backoff", "exhausted", "expired", "disabled", "out_of_range"] | None = None
     next_retry_at: datetime | None = Field(default=None, examples=[None])
     evidence: str = Field(..., examples=["Timed out after 5000 ms; remote outcome unknown."])
 

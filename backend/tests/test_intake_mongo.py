@@ -293,7 +293,10 @@ def test_worker_success_retry_and_uncertainty(storage, monkeypatch):
                 for _ in range(2):
                     assert await process(database, setup["project"], cipher, set(), send)
                 assert not await process(database, setup["project"], cipher, set(), send)
-                await database.outbox.update_one({"status": "pending"}, {"$unset": {"due_at": ""}})
+                from backend import worker
+                from backend.workspace import utc
+                pending = await database.outbox.find_one({"status": "pending"})
+                monkeypatch.setattr(worker, "utc_now", lambda: utc(pending["due_at"]))
                 assert await process(database, setup["project"], cipher, set(), send)
             finally:
                 await client.close()
@@ -563,7 +566,7 @@ def test_worker_controlled_payment_and_competing_leases(storage):
             print(name, status, attempt["attempt_id"], "one matching receipt")
 
 
-def run_workers(cipher, transport, count):
+def run_workers(cipher, transport, count, project="proj_integration"):
     from backend.db import create_mongo_client
     from backend.worker import process
 
@@ -572,7 +575,7 @@ def run_workers(cipher, transport, count):
         client = create_mongo_client(settings.uri)
         try:
             return await asyncio.gather(*(
-                process(client[settings.database], "proj_integration", cipher, set(), transport)
+                process(client[settings.database], project, cipher, set(), transport)
                 for _ in range(count)
             ))
         finally:
@@ -650,3 +653,93 @@ def test_worker_skips_stale_generation_and_foreign_jobs(storage):
         assert db.outbox.count_documents({"status": "blocked", "lease": {"$exists": False}}) == 2
         assert db.outbox.count_documents({"project_id": "elsewhere", "status": "pending"}) == 1
         assert db.deliveries.count_documents({"attempts": []}) == 3
+
+
+def test_retry_after_is_durable_exclusive_and_deduplicated(storage, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+
+    from backend import worker
+    from backend.tests.controlled_receiver import ROUTES as receivers, success_receiver
+
+    db, key, cipher = storage
+    db.sources.update_one({"_id": "src_checkout"}, {"$set": {"endpoint_ids": list(ROUTES[:2])}})
+    for ep, url in zip(ROUTES[:2], receivers):
+        db.endpoints.update_one({"_id": ep}, {"$set": {
+            "org_id": "org_demo", "config_version": 1, "idempotent": True,
+            "destination_encrypted": cipher.encrypt(url.encode()),
+        }})
+    raw, headers = signed_sample("day12", key)
+    with success_receiver(retry_after=95) as (send, receipts):
+        with TestClient(create_app()) as api:
+            eid = api.post(URL, content=raw, headers=headers).json()["event_id"]
+            now = datetime.now(timezone.utc).replace(microsecond=0) + timedelta(seconds=1)
+            monkeypatch.setattr(worker, "utc_now", lambda: now)
+            assert sum(run_workers(cipher, send, 3)) == 2
+            deliveries = api.get("/v1/events/" + eid).json()["deliveries"]
+            waiting, = [d for d in deliveries if d["status"] == "pending"]
+            first, = waiting["attempts"]
+            assert first["retry_reason"] == "receiver"
+            due = datetime.fromisoformat(first["next_retry_at"])
+            assert due == now + timedelta(seconds=95)
+            job = db.outbox.find_one({"aggregate_id": waiting["delivery_id"]})
+            assert job["due_at"].replace(tzinfo=timezone.utc) == due
+            assert job["status"] == "pending" and "lease" not in job
+        # Reopen the API and the worker client. Do not rewrite the stored deadline.
+        with TestClient(create_app()) as api:
+            now = due - timedelta(milliseconds=1)
+            assert run_workers(cipher, send, 1) == [False]
+            assert len(receipts) == 2
+            now = due
+            assert sum(run_workers(cipher, send, 4)) == 1
+            result = api.get("/v1/events/" + eid).json()
+            assert all(d["status"] == "delivered" for d in result["deliveries"])
+            orders = next(d for d in result["deliveries"] if d["delivery_id"] == waiting["delivery_id"])
+            assert [a["http_status"] for a in orders["attempts"]] == [429, 204]
+            assert orders["attempts"][-1]["next_retry_at"] is None
+            assert db.outbox.count_documents({"status": "completed", "due_at": {"$exists": True}}) == 0
+            sends = [r for r in receipts if r["path"] == "/orders"]
+            assert len(receipts) == 3 and len(sends) == 2
+            assert sends[0]["operation_key"] == sends[1]["operation_key"]
+            assert sends[0]["attempt_id"] != sends[1]["attempt_id"]
+            assert sends[0]["body_hash"] == sends[1]["body_hash"]
+            assert sum(r["applied"] for r in sends) == 1
+
+
+def test_extended_retry_setup_and_exhaustion(storage, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    from backend import worker
+
+    db, _, cipher = storage
+    monkeypatch.setenv("PB_PROJECT_ID", "")
+    monkeypatch.setenv("PB_SOURCE_ID", "")
+    monkeypatch.setattr("backend.retry.uniform", lambda low, high: high)
+    target = {"name": "CRM", "url": "https://crm.example.org/sync", "retry_transient": True}
+    body = {"project": "Retry", "name": "Checkout", "destinations": [target]}
+    headers = {"Origin": "http://localhost:5173", "X-PB-Setup": "1"}
+    with TestClient(create_app(), base_url="http://localhost:8000", client=("127.0.0.1", 8877)) as api:
+        path = "/v1/setup/sources"
+        assert api.post(path, headers=headers, json=body).status_code == 422
+        target["idempotent"] = True
+        setup = api.post(path, headers=headers, json=body).json()
+        raw, signed = signed_sample("extended", setup["secret"])
+        eid = api.post("/v1/events/" + setup["id"], content=raw, headers=signed).json()["event_id"]
+        now = datetime.now(timezone.utc).replace(microsecond=0) + timedelta(seconds=1)
+        monkeypatch.setattr(worker, "utc_now", lambda: now)
+        responses = iter([503, None, 408, 429, 503])
+        def unavailable(*args):
+            return next(responses)
+        for index, delay in enumerate((5, 10, 20, 40, None)):
+            assert run_workers(cipher, unavailable, 1, setup["project"]) == [True]
+            detail = api.get("/v1/events/" + eid)
+            assert detail.headers["X-PB-Server-Time"]
+            delivery, = detail.json()["deliveries"]
+            attempt = delivery["attempts"][-1]
+            assert attempt["attempt_number"] == index + 1
+            if delay:
+                assert delivery["status"] == "pending" and attempt["retry_reason"] == "backoff"
+                now += timedelta(seconds=delay)
+                assert datetime.fromisoformat(attempt["next_retry_at"]) == now
+        assert delivery["status"] == "outcome_unknown"
+        assert attempt["retry_reason"] == "exhausted" and attempt["next_retry_at"] is None
+        assert run_workers(cipher, unavailable, 1, setup["project"]) == [False]
+        assert db.outbox.count_documents({"status": "completed", "retries": 4}) == 1

@@ -23,6 +23,7 @@ export interface AttemptSummary {
   started_at: string
   finished_at?: string | null
   trigger?: 'initial' | 'retry' | 'replay' | null
+  retry_reason?: 'backoff' | 'receiver' | 'disabled' | 'expired' | 'exhausted' | 'out_of_range' | null
   next_retry_at: string | null
   evidence: string
 }
