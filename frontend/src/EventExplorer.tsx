@@ -1,17 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
-import { deliveryStatusLabels, type DeliveryStatus, type EventSummary } from './events'
+import { deliveryStatusLabels, type AttemptSummary, type DeliveryStatus, type EventSummary } from './events'
 import { api } from './api'
+import { RetryNotice, retryDeadline } from './RetryNotice'
+import { AttemptEvidence, DeliveryTimeline, attemptLabels } from './DeliveryTimeline'
 
-type AttemptRecord = {
-  id: string
-  outcome: string
-  http_status: number | null
-  duration_ms: number | null
-  attempted_at: string
-  summary: string
-  retryAt?: string | null
-  number?: number
-}
 type AuditReceipt = {
   replay_id: string
   reason: string
@@ -26,7 +18,7 @@ type DeliveryRecord = {
   version: number
   generation: number
   auditReceipt?: AuditReceipt
-  attempts: AttemptRecord[]
+  attempts: AttemptSummary[]
 }
 type EventDetail = {
   receipt: EventSummary['receipt']
@@ -73,27 +65,9 @@ function fromApi(event: EventSummary): EventDetail {
       operationKey: d.operation_key,
       version: d.config_version,
       generation: d.generation,
-      attempts: d.attempts.map((a) => ({
-        id: a.attempt_id,
-        number: a.attempt_number,
-        outcome: a.outcome,
-        http_status: a.http_status,
-        duration_ms: a.latency_ms,
-        attempted_at: a.started_at,
-        summary: a.evidence,
-        retryAt: a.next_retry_at,
-      })),
+      attempts: d.attempts,
     })),
   }
-}
-
-const attemptLabels: Record<string, string> = {
-  accepted: 'Accepted',
-  rejected: 'Rejected',
-  rate_limited: 'Rate limited',
-  timeout: 'Timed out',
-  network_error: 'Network error',
-  replay_queued: 'Replay queued',
 }
 
 const utcClock = new Intl.DateTimeFormat('en-GB', {
@@ -130,23 +104,25 @@ function timestamp(value: string) {
   return eventDate.format(date) + ' · ' + utcClock.format(date) + ' UTC'
 }
 
-function attemptSummary(attempts: AttemptRecord[]) {
+function attemptSummary(attempts: AttemptSummary[]) {
   const latest = attempts.at(-1)
   if (!latest) return 'No attempts yet'
   const parts = [
     attempts.length === 1 ? '1 attempt' : attempts.length + ' attempts',
     latest.http_status ? 'HTTP ' + latest.http_status : attemptLabels[latest.outcome],
   ]
-  if (latest.duration_ms !== null) parts.push(latest.duration_ms + ' ms')
+  if (latest.latency_ms !== null) parts.push(latest.latency_ms + ' ms')
   return parts.join(' · ')
 }
 
 function EventCard({
   event,
+  offset,
   standalone,
   onReviewReplay,
 }: {
   event: EventDetail
+  offset: number
   standalone: boolean
   onReviewReplay: (event: EventDetail, delivery: DeliveryRecord) => void
 }) {
@@ -199,8 +175,8 @@ function EventCard({
           </ul>
         </details>
       )}
+      {standalone && <DeliveryTimeline deliveries={event.deliveries} />}
       {event.deliveries.map((delivery) => {
-        const latest = delivery.attempts.at(-1)
         const canReview =
           (delivery.status === 'rejected' || delivery.status === 'outcome_unknown')
         return (
@@ -209,6 +185,7 @@ function EventCard({
               <span className="receiver-label">
                 <strong>{delivery.destination}</strong>
                 <small>{attemptSummary(delivery.attempts)}</small>
+                <RetryNotice delivery={delivery} offset={offset} />
               </span>
               <span className={`delivery-status ${delivery.status}`}>
                 {deliveryStatusLabels[delivery.status] ?? delivery.status}
@@ -246,28 +223,15 @@ function EventCard({
             ) : (
               <ol className="attempts">
                 {delivery.attempts.map((attempt) => (
-                  <li key={attempt.id}>
+                  <li key={attempt.attempt_id}>
                     <strong>
-                      {attempt.number && <>Attempt #{attempt.number} · </>}
+                      Attempt #{attempt.attempt_number} ·{' '}
                       {attemptLabels[attempt.outcome] ?? attempt.outcome}
                       {attempt.http_status !== null &&
                         ` · HTTP ${attempt.http_status}`}
                     </strong>
-                    <p>{attempt.summary}</p>
-                    <small>
-                      <time dateTime={attempt.attempted_at}>
-                        {timestamp(attempt.attempted_at)}
-                      </time>{' '}
-                      {attempt.duration_ms !== null && (
-                        <> · {attempt.duration_ms} ms</>
-                      )}
-                    </small>
-                    {attempt.retryAt && (
-                      <p>
-                        {attempt === latest && delivery.status === 'pending' ? 'Next retry' : 'Retry scheduled'}{' '}
-                        <time dateTime={attempt.retryAt}>{timestamp(attempt.retryAt)}</time>
-                      </p>
-                    )}
+                    {attempt.latency_ms !== null && <small> · {attempt.latency_ms} ms</small>}
+                    <AttemptEvidence attempt={attempt} delivery={delivery} />
                   </li>
                 ))}
               </ol>
@@ -320,6 +284,8 @@ function EventResults({ eventId, position }: {
   const [missing, setMissing] = useState(false)
   const [requestId, setRequestId] = useState('')
   const [events, setEvents] = useState<EventDetail[]>([])
+  const [clockOffset, setClockOffset] = useState(0)
+  const [stale, setStale] = useState(false)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState(false)
   const [nextCursor, setNextCursor] = useState('')
@@ -327,14 +293,26 @@ function EventResults({ eventId, position }: {
   const cursor = cursors[page - 1]
   const detailsRef = useRef<HTMLDivElement>(null)
   const previewRequest = useRef<AbortController | null>(null)
+  const dialogRef = useRef<HTMLDialogElement | null>(null)
 
   useEffect(() => {
     const controller = new AbortController()
-    async function loadEvents() {
-      setLoading(true)
-      setError(false)
-      setMissing(false)
-      setRequestId('')
+    let timer: number | undefined
+    function schedule(delay: number) {
+      timer = window.setTimeout(() => void loadEvents(true), delay)
+    }
+    async function loadEvents(background = false) {
+      if (background && (document.hidden || dialogRef.current?.open)) {
+        schedule(3000)
+        return
+      }
+      if (!background) {
+        setLoading(true)
+        setError(false)
+        setMissing(false)
+        setStale(false)
+        setRequestId('')
+      }
       try {
         if (standalone && !/^[a-zA-Z0-9_-]{1,128}$/.test(eventId)) {
           setMissing(true)
@@ -353,24 +331,46 @@ function EventResults({ eventId, position }: {
           }
           throw Error()
         }
+        const serverTime = Date.parse(response.headers.get('X-PB-Server-Time') ?? '')
+        const offset = Number.isFinite(serverTime) ? serverTime - Date.now() : 0
         const result = await response.json()
         if (standalone && result.event_id !== eventId) throw Error()
         const records: EventSummary[] = standalone ? [result] : result
         if (controller.signal.aborted) return
-        setEvents(records.map(fromApi))
+        const pageEvents = records.map(fromApi)
+        setEvents(pageEvents)
+        setClockOffset(offset)
+        setStale(false)
         setNextCursor(response.headers.get('X-Next-Cursor') ?? '')
+        // One read per page at the earliest deadline. The worker owns dispatch.
+        const deadlines = pageEvents.flatMap(event => event.deliveries.map(retryDeadline))
+          .filter((time): time is number => time !== null)
+        if (deadlines.length) {
+          const wait = Math.min(...deadlines) - Date.now() - offset
+          schedule(wait > 0 ? Math.min(wait + 300, 2147483647) : 3000)
+        }
       } catch {
-        if (!controller.signal.aborted) setError(true)
+        if (controller.signal.aborted) return
+        if (background) {
+          setStale(true)
+          schedule(10000)
+        } else setError(true)
       } finally {
         if (!controller.signal.aborted) setLoading(false)
       }
     }
     void loadEvents()
     return () => {
+      window.clearTimeout(timer)
       controller.abort()
       previewRequest.current?.abort()
     }
   }, [cursors, status, eventId, standalone, revision])
+
+  function refreshResults() {
+    setLoading(true)
+    setRevision(n => n + 1)
+  }
 
   function navigate(history: string[], filter: DeliveryStatus | '' = status) {
     setLoading(true)
@@ -392,8 +392,6 @@ function EventResults({ eventId, position }: {
   const [reason, setReason] = useState('')
   const [dialogError, setDialogError] = useState<string | null>(null)
   const [banner, setBanner] = useState<string | null>(null)
-  const dialogRef = useRef<HTMLDialogElement | null>(null)
-
   const selected = events.find((e) => e.id === selectedId) ?? events[0]
 
   useEffect(() => {
@@ -534,7 +532,7 @@ function EventResults({ eventId, position }: {
     <div className="detail-navigation">
       <a href="#events">← Back to events</a>
       {!missing && !error && <button type="button" className="cta" disabled={loading}
-        onClick={() => setRevision(n => n + 1)}>Refresh event</button>}
+        onClick={refreshResults}>Refresh event</button>}
     </div>
   ) : (
     <div className="event-toolbar">
@@ -569,6 +567,11 @@ function EventResults({ eventId, position }: {
   return (
     <section aria-label={standalone ? "Event details" : "Recent events"}>
       {controls}
+      {stale && !missing && (
+        <p className="retry-stale" role="status">
+          Showing the last saved results. Could not refresh retry status. Checking again shortly.
+        </p>
+      )}
       {banner && (
         <div className="replay-banner" role="status" aria-live="polite">
           <span>{banner}</span>
@@ -591,7 +594,7 @@ function EventResults({ eventId, position }: {
           <h2>{standalone ? 'Event unavailable' : 'Events unavailable'}</h2>
           <p>Check the API and database connection, then retry this page.</p>
           {requestId && <small>Request ID {requestId}</small>}
-          <button className="cta" onClick={() => setRevision(n => n + 1)}>Try again</button>
+          <button className="cta" onClick={refreshResults}>Try again</button>
         </div>
       ) : !selected ? (
         <div className="card connection" role="status">
@@ -653,6 +656,7 @@ function EventResults({ eventId, position }: {
             <EventCard
               key={selected.id}
               event={selected}
+              offset={clockOffset}
               standalone={standalone}
               onReviewReplay={openReviewReplay}
             />
