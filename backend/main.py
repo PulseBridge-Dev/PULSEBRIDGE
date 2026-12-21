@@ -20,11 +20,11 @@ from starlette.exceptions import HTTPException
 
 if __package__:
     from . import db as mongo_db_module
-    from . import intake, schemas, workspace, provision
+    from . import intake, schemas, workspace, provision, sandbox
     from .replay_store import InMemoryReplayStore, MongoReplayStore, ReplayStore
 else:  # uvicorn main:app --app-dir backend
     import db as mongo_db_module
-    import intake, schemas, workspace, provision
+    import intake, schemas, workspace, provision, sandbox
     from replay_store import InMemoryReplayStore, MongoReplayStore, ReplayStore
 
 CLIENT_TRACE = re.compile(r"[A-Za-z0-9._-]{1,128}")
@@ -139,6 +139,7 @@ def create_app(
                 await mongo_db_module.ensure_indexes(database)
                 application.state.mongo_client = client
                 application.state.mongo_db = database
+                application.state.sandbox_store = sandbox.MongoSandboxStore(database)
                 project = await provision.restore(application.state, workspace.configured_project())
                 application.state.project = project
                 if project:
@@ -171,6 +172,11 @@ def create_app(
     application.state.mongo_client = None
     application.state.mongo_db = mongo_db
     application.state.replay_store = initial_store
+    application.state.sandbox_store = (
+        sandbox.MongoSandboxStore(mongo_db)
+        if mongo_db is not None
+        else sandbox.InMemorySandboxStore()
+    )
 
     origins = frontend_origins()
     application.state.frontend_origins = origins
@@ -181,11 +187,37 @@ def create_app(
         allow_headers=[
             "Content-Type", "Idempotency-Key", "X-Request-ID",
             "X-PB-Event-ID", "X-PB-Timestamp", "X-PB-Signature", "X-PB-Setup",
+            "X-PB-Sandbox-Session",
         ],
-        expose_headers=["X-Request-ID", "X-Correlation-ID", "X-Intake-Request-ID", "Retry-After", "X-Next-Cursor", "X-PB-Server-Time"],
+        expose_headers=[
+            "X-Request-ID", "X-Correlation-ID", "X-Intake-Request-ID",
+            "Retry-After", "X-Next-Cursor", "X-PB-Server-Time",
+            "X-PB-Sandbox-Session",
+        ],
     )
     application.middleware("http")(assign_request_id)
     application.get("/healthz", summary="Check API health")(health)
+    application.include_router(sandbox.router)
+
+    @application.get("/v1/worker/heartbeat", summary="Inspect latest worker heartbeat", tags=["Operations"])
+    async def worker_heartbeat(request: Request) -> dict[str, object]:
+        database = getattr(request.app.state, "mongo_db", None)
+        if database is None:
+            return {"status": "unknown", "worker_id": None, "last_heartbeat_at": None}
+        project = getattr(request.app.state, "project", None)
+        filt = {"project_id": project} if project else {}
+        doc = await database["worker_heartbeats"].find_one(
+            filt, sort=[("last_heartbeat_at", -1)]
+        )
+        if not doc:
+            return {"status": "unknown", "worker_id": None, "last_heartbeat_at": None}
+        last_at = doc.get("last_heartbeat_at")
+        return {
+            "status": doc.get("status", "running"),
+            "worker_id": doc.get("worker_id"),
+            "last_heartbeat_at": last_at.isoformat() if hasattr(last_at, "isoformat") else last_at,
+        }
+
     application.include_router(workspace.router)
     application.include_router(provision.router)
 
