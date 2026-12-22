@@ -50,15 +50,17 @@ def has_mongo_uri(env_path: Path | None = None) -> bool:
     return bool(os.getenv("MONGODB_URI", "").strip())
 
 
-def create_mongo_client(uri: str) -> AsyncMongoClient:
+def create_mongo_client(
+    uri: str, *, selection_ms: int = 5000, connect_ms: int = 5000,
+) -> AsyncMongoClient:
     try:
         return AsyncMongoClient(
             uri,
             server_api=ServerApi("1"),
             maxPoolSize=50,
             minPoolSize=1,
-            serverSelectionTimeoutMS=5000,
-            connectTimeoutMS=5000,
+            serverSelectionTimeoutMS=selection_ms,
+            connectTimeoutMS=connect_ms,
         )
     except PyMongoError:
         raise MongoConnectionError(
@@ -215,6 +217,30 @@ async def _main_async() -> None:
 
 def main() -> None:
     asyncio.run(_main_async())
+
+
+async def latest_heartbeat(database, project: str | None) -> dict | None:
+    """Read only the configured project's most recent worker signal."""
+    if database is None or not project:
+        return None
+    return await database["worker_heartbeats"].find_one(
+        {"project_id": project},
+        {"_id": 0, "worker_id": 1, "status": 1, "last_heartbeat_at": 1},
+        sort=[("last_heartbeat_at", -1)],
+    )
+
+
+def due_jobs_filter(project: str, now) -> dict:
+    """Shared eligibility for worker claims and the overdue queue count."""
+    return {
+        "project_id": project,
+        "event_type": {"$in": ["delivery.requested", "delivery.replay_requested"]},
+        "$or": [
+            {"status": "pending", "due_at": {"$lte": now}},
+            {"status": "pending", "due_at": {"$exists": False}, "retries": {"$in": [None, 0]}},
+            {"status": "sending", "lease_until": {"$lte": now}},
+        ],
+    }
 
 
 if __name__ == "__main__":

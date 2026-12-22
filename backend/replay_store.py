@@ -238,6 +238,7 @@ class MongoReplayStore:
         expected_generation: int,
         idempotency_key: str,
         request_id: str,
+        transaction=None,
     ) -> schemas.ReplayReceipt:
         key, cleaned_reason = _validate_replay_inputs(reason, idempotency_key)
 
@@ -310,8 +311,10 @@ class MongoReplayStore:
                 queued_at=queued_at,
             )
 
+            expiry = {"expires_at": updated["expires_at"]} if "expires_at" in updated else {}
             await self._db["outbox"].insert_one(
                 {
+                    **expiry,
                     "_id": f"obx_{replay_id}",
                     "project_id": updated["project_id"],
                     "aggregate_id": delivery_id,
@@ -334,6 +337,7 @@ class MongoReplayStore:
 
             await self._db["replay_audits"].insert_one(
                 {
+                    **expiry,
                     "_id": replay_id,
                     "replay_id": replay_id,
                     "delivery_id": delivery_id,
@@ -347,6 +351,7 @@ class MongoReplayStore:
 
             await self._db["replay_idempotency"].insert_one(
                 {
+                    **expiry,
                     "_id": f"{delivery_id}:{key}",
                     "project_id": updated["project_id"],
                     "delivery_id": delivery_id,
@@ -361,6 +366,8 @@ class MongoReplayStore:
 
             return receipt
 
+        if transaction is not None:
+            return await _execute_replay(transaction)
         async with self._db.client.start_session() as session:
             return await session.with_transaction(
                 _execute_replay,

@@ -6,6 +6,12 @@ PulseBridge is a developer-focused SaaS platform designed to
 monitor API and webhook integrations, detect failures,
 automate recovery, and provide AI-powered incident analysis.
 
+## Run the public demo locally
+
+[Try the sandbox](http://127.0.0.1:8030/#sandbox) · [Open the static walkthrough](http://127.0.0.1:8030/walkthrough/) · [Start Docker and verify the release](docs/SANDBOX_RELEASE.md)
+
+The sandbox uses signed samples, MongoDB and the delivery worker with three controlled receivers. Verify a lost response without sending twice, or replay a confirmed HTTP 422 rejection. These links use the local demo until the hosted release passes its Atlas checks.
+
 ## Core Features
 
 - Real-time API and webhook monitoring
@@ -162,6 +168,31 @@ backend/.venv/Scripts/python.exe -m pytest backend/tests/test_retry.py backend/t
 ```
 
 The controlled receiver test advances a test clock to just before a 95-second deadline, then to the deadline itself. Four workers compete for one retry. Orders returns 429 then 204, and Team Chat receives only its original request.
+
+### Inspect an incident
+
+Open [Sandbox](http://127.0.0.1:5173/#sandbox) with the API and frontend running. Choose **CRM timeout** and **Start run**. The CRM card explains the HTTP 429 and the following five-second timeout. **View timeline** opens CRM attempt #2 with keyboard focus. A timeout leaves the remote outcome unknown. Check the receiver's records before any resend. **Reset run** restores the fixture. Try **HTTP 422 rejection** for a confirmed rejection. Neither scenario sends a live request.
+
+In [Overview](http://127.0.0.1:5173/#overview), **Refresh incidents** reads the configured project. The API groups consecutive failures by destination, result class and recovery state within fixed five-minute UTC windows across the last 200 updated deliveries. Counts distinguish events from attempts. A success breaks a streak. Older outcomes stay on the timeline when a delivery changes category. Expand **Earlier attempts** to inspect each affected event.
+
+- `GET /v1/projects/{project_id}/incidents` rejects other projects. `GET /v1/incidents` uses the server's configured project.
+- Cards show the destination label, event and attempt references, delivery state, response code and timing. They exclude raw receiver messages, URLs, payloads, operation keys and session tokens. The receiver's operation key is available in delivery details.
+- Sandbox links stay in their originating run. An expired or mismatched target never selects a different attempt. A card link only navigates. Replay still requires the existing eligibility checks.
+
+From the repository root, run `node --test frontend/src/*.test.mjs` and `backend/.venv/Scripts/python.exe -m pytest backend/tests/test_incidents.py -q`. Set the local replica set port as described under **Verify a payment delivery locally** to include the project isolation test.
+
+### Read delivery metrics
+
+Open [Overview](http://127.0.0.1:5173/#overview). **Project** shows the current outcomes of deliveries for events received in the last hour, 24 hours (default), or seven days. Select a nonzero count to open matching events. The link keeps the exact UTC interval while the event list shows current states and all sibling destinations. **Clear time range** returns to unfiltered history.
+
+- **Delivered** counts destinations, including recoveries. The percentage divides delivered by delivered plus rejected. Unknown outcomes, queued work, pending retries and queued replays remain separate. A dash means there are no confirmed outcomes.
+- **By destination** compares deliveries, waiting work and totals. **Recovered by retry** counts deliveries whose final successful send was an automatic retry. **p95** is the approximate 95th percentile of measured attempt times in milliseconds. Project aggregation uses MongoDB's `$percentile` operator (MongoDB 7.0 or later).
+- **Jobs due now** and **Oldest due job** cover the full project queue, including expired leases and eligible replays. Future retries do not count. A worker heartbeat becomes stale after 60 seconds. Recent incidents use the selected event interval within the 200 most recently updated deliveries.
+- **Refresh** reads the latest metrics. The visible overview refreshes every 30 seconds and when the tab becomes visible again. The UTC time marks the last successful read. Failed refreshes keep the last values and display a warning.
+
+Start **CRM timeout** in [Sandbox](http://127.0.0.1:5173/#sandbox), then select **View run metrics**. Expect one event, two of three delivered, one unknown and a p95 of 5,000 ms. Choose **Outcome unknown** to inspect CRM attempt #2. The **HTTP 422 rejection** scenario shows zero of one delivered. Sandbox results belong to the active browser session and omit live worker data.
+
+The workspace reads `GET /v1/metrics?window=24h`. The explicit route `GET /v1/projects/{project_id}/metrics` checks the configured project. Event and incident queries accept paired `since` and `until` timestamps with time zones. Sandbox metrics come from the session-checked run response. Run `backend/.venv/Scripts/python.exe -m pytest backend/tests/test_metrics.py -q` using the loopback replica set configuration above and `node --test frontend/src/*.test.mjs` from the repository root.
 
 ### Connect a real application
 

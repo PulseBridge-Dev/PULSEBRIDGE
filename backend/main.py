@@ -202,13 +202,8 @@ def create_app(
     @application.get("/v1/worker/heartbeat", summary="Inspect latest worker heartbeat", tags=["Operations"])
     async def worker_heartbeat(request: Request) -> dict[str, object]:
         database = getattr(request.app.state, "mongo_db", None)
-        if database is None:
-            return {"status": "unknown", "worker_id": None, "last_heartbeat_at": None}
         project = getattr(request.app.state, "project", None)
-        filt = {"project_id": project} if project else {}
-        doc = await database["worker_heartbeats"].find_one(
-            filt, sort=[("last_heartbeat_at", -1)]
-        )
+        doc = await mongo_db_module.latest_heartbeat(database, project)
         if not doc:
             return {"status": "unknown", "worker_id": None, "last_heartbeat_at": None}
         last_at = doc.get("last_heartbeat_at")

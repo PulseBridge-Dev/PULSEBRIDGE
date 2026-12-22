@@ -1,25 +1,12 @@
 """Sign an operator-supplied JSON file and submit it to the local API."""
 import argparse
-import hmac
 import os
-import time
 from pathlib import Path
 
 import httpx
 from dotenv import load_dotenv
 
-from .intake import IDENTIFIER, LIMIT, verify
-
-
-def signed_body(event_id: str, secret: str, raw: bytes) -> dict[str, str]:
-    stamp = str(int(time.time()))
-    message = f"{stamp}.{event_id}.".encode() + raw
-    return {
-        "Content-Type": "application/json",
-        "X-PB-Event-ID": event_id,
-        "X-PB-Timestamp": stamp,
-        "X-PB-Signature": hmac.digest(secret.encode(), message, "sha256").hex(),
-    }
+from .intake import IDENTIFIER, LIMIT, signed_body, verify
 
 
 def main():
