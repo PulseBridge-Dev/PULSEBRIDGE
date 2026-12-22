@@ -1,5 +1,5 @@
 import { createElement, useState, useEffect } from 'react'
-import { api } from './api'
+import { api, hosted } from './api'
 import '../../design/theme.js'
 import '../../design/theme.css'
 
@@ -20,7 +20,11 @@ export const Brand = () => (
   </a>
 )
 export const Appearance = () => createElement('pb-appearance')
-const steps = [
+const steps = hosted ? [
+  ['Send a signed event', 'Choose a lost response or a confirmed CRM rejection.', 'Start a run', '#sandbox'],
+  ['Trace three deliveries', 'Compare the outcomes and open an attempt from the metrics.', 'View run metrics', '#overview'],
+  ['Recover safely', 'Check the receiver receipt or replay only the rejected delivery.', 'Inspect the run', '#sandbox'],
+] : [
   ['Connect a source', 'Configure the signing key and destinations for your project.', 'View sources', '#sources'],
   ['Trace an event', 'Inspect delivery status and the evidence recorded for each attempt.', 'View events', '#events'],
   ['Review a replay', 'Check the receiver outcome and record a reason before queueing a retry.', 'Review deliveries', '#events'],
@@ -51,7 +55,7 @@ function Trace() {
           <a key={title} href={href}>
             <code>0{index + 1}</code>
             <div><strong>{title}</strong><p>{text}</p></div>
-            <span aria-hidden="true">?</span>
+            <span aria-hidden="true">→</span>
           </a>
         ))}
       </div>
@@ -95,7 +99,7 @@ export function Site() {
         </nav>
         <Appearance />
         <a href="#overview" className="cta">
-          Workspace ↗
+          {hosted ? 'Run metrics' : 'Workspace ↗'}
         </a>
       </header>
       <section
@@ -124,11 +128,11 @@ export function Site() {
             the delivery that failed.
           </p>
           <div className="actions">
-            <a className="cta solid" href="#events">
-              View events <span>→</span>
+            <a className="cta solid" href={hosted ? '#sandbox' : '#events'}>
+              {hosted ? 'Try sandbox' : 'View events'} <span>→</span>
             </a>
-            <a href="#workflow" className="cta">
-              How it works
+            <a href={hosted ? '/walkthrough/' : '#workflow'} className="cta">
+              {hosted ? 'Static walkthrough' : 'How it works'}
             </a>
           </div>
         </div>
@@ -160,15 +164,15 @@ export function Site() {
           {[
             [
               'Can I send a real webhook?',
-              'Configure a source, its server-side signing key and destinations first. The Sources page shows the intake path and signing instructions.',
+              hosted ? 'The public demo accepts only built-in samples. Receivers run inside the sandbox.' : 'Configure a source, its server-side signing key and destinations first. The Sources page shows the intake path and signing instructions.',
             ],
             [
               'Why is replay blocked after a timeout?',
               'The receiver may already have saved the record. Look up the operation key at the receiver before deciding whether a retry is safe.',
             ],
             [
-              'Why is my event list empty?',
-              'Events appear after a signed webhook is accepted for the configured project. Check the workspace connection and source settings.',
+              hosted ? 'Where is my run?' : 'Why is my event list empty?',
+              hosted ? 'Reopen the sandbox in the same browser before the displayed expiry time. Resetting keeps that deadline.' : 'Events appear after a signed webhook is accepted for the configured project. Check the workspace connection and source settings.',
             ],
           ].map(([q, a]) => (
             <details key={q}>
@@ -180,7 +184,7 @@ export function Site() {
       </section>
       <footer>
         <Brand />
-        <a href="#events">View events →</a>
+        <a href={hosted ? '#sandbox' : '#events'}>{hosted ? 'Try sandbox' : 'View events'} →</a>
       </footer>
     </main>
   )

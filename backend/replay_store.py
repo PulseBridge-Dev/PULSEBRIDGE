@@ -7,12 +7,15 @@ from uuid import uuid4
 
 from pymongo import ReturnDocument
 from pymongo.asynchronous.database import AsyncDatabase
+from pymongo.write_concern import WriteConcern
 from starlette.exceptions import HTTPException
 
 if __package__:
     from . import schemas
+    from .recovery_policy import evaluate_recovery_policy
 else:
     import schemas
+    from recovery_policy import evaluate_recovery_policy
 
 
 @dataclass
@@ -49,31 +52,16 @@ def _build_preview(
     generation: int,
     last_outcome: str | None = None,
 ) -> schemas.ReplayPreviewResponse:
-    if status == "rejected":
-        eligible = True
-        blockers: list[str] = []
-    elif status == "outcome_unknown":
-        eligible = False
-        explanation = {
-            "timeout": "The previous attempt timed out.",
-            "interrupted": "The worker lease expired before a result was recorded.",
-        }.get(last_outcome, "The outcome is unknown.")
-        blockers = [f"{explanation} Verify the receiver receipt before replaying."]
-    elif status == "replay_queued":
-        eligible = False
-        blockers = ["A replay is already queued for this delivery."]
-    elif status == "delivered":
-        eligible = False
-        blockers = ["Delivery was already accepted by the destination."]
-    else:
-        eligible = False
-        blockers = ["Delivery is not in a replayable state."]
-
+    decision = evaluate_recovery_policy(
+        status,
+        last_outcome=last_outcome,
+        operation_key=operation_key,
+    )
     return schemas.ReplayPreviewResponse(
         delivery_id=delivery_id,
         destination_name=destination_name,
-        eligible=eligible,
-        blockers=blockers,
+        eligible=decision.eligible,
+        blockers=decision.blockers,
         operation_key=operation_key,
         target_config_version=config_version,
         generation=generation,
@@ -250,104 +238,138 @@ class MongoReplayStore:
         expected_generation: int,
         idempotency_key: str,
         request_id: str,
+        transaction=None,
     ) -> schemas.ReplayReceipt:
-        existing_delivery = await self._db["deliveries"].find_one({"_id": delivery_id, **self._scope})
-        if existing_delivery is None:
-            raise HTTPException(status_code=404, detail="Delivery not found.")
-
         key, cleaned_reason = _validate_replay_inputs(reason, idempotency_key)
 
-        existing_idem = await self._db["replay_idempotency"].find_one(
-            {"delivery_id": delivery_id, "idempotency_key": key}
-        )
-        if existing_idem is not None:
-            if (
-                existing_idem["reason"] == cleaned_reason
-                and int(existing_idem["expected_generation"]) == expected_generation
-            ):
-                return schemas.ReplayReceipt.model_validate(existing_idem["receipt"])
-            raise HTTPException(
-                status_code=409,
-                detail="Idempotency-Key was already used with different replay parameters.",
+        async def _execute_replay(session) -> schemas.ReplayReceipt:
+            existing_delivery = await self._db["deliveries"].find_one(
+                {"_id": delivery_id, **self._scope},
+                session=session,
             )
-
-        queued_at = datetime.now(timezone.utc)
-        replay_id = f"rpl_{uuid4().hex[:12]}"
-        updated = await self._db["deliveries"].find_one_and_update(
-            {
-                "_id": delivery_id,
-                **self._scope,
-                "status": "rejected",
-                "generation": expected_generation,
-            },
-            {
-                "$set": {"status": "replay_queued", "updated_at": queued_at},
-                "$inc": {"generation": 1},
-            },
-            return_document=ReturnDocument.AFTER,
-        )
-        if updated is None:
-            latest = await self._db["deliveries"].find_one({"_id": delivery_id, **self._scope})
-            if latest is None:
+            if existing_delivery is None:
                 raise HTTPException(status_code=404, detail="Delivery not found.")
-            if latest["status"] != "rejected":
-                raise HTTPException(status_code=409, detail="Delivery is not eligible for replay.")
-            raise HTTPException(
-                status_code=409, detail="Delivery state changed; refresh replay preview."
+
+            existing_idem = await self._db["replay_idempotency"].find_one(
+                {"delivery_id": delivery_id, "idempotency_key": key, **self._scope},
+                session=session,
+            )
+            if existing_idem is not None:
+                if (
+                    existing_idem["reason"] == cleaned_reason
+                    and int(existing_idem["expected_generation"]) == expected_generation
+                ):
+                    return schemas.ReplayReceipt.model_validate(existing_idem["receipt"])
+                raise HTTPException(
+                    status_code=409,
+                    detail="Idempotency-Key was already used with different replay parameters.",
+                )
+
+            attempts = existing_delivery.get("attempts", [])
+            decision = evaluate_recovery_policy(
+                existing_delivery["status"],
+                last_outcome=attempts[-1].get("outcome") if attempts else None,
+                operation_key=existing_delivery.get("operation_key"),
+            )
+            if not decision.eligible:
+                raise HTTPException(
+                    status_code=409,
+                    detail=decision.blockers[0] if decision.blockers else "Delivery is not eligible for replay.",
+                )
+            if int(existing_delivery["generation"]) != expected_generation:
+                raise HTTPException(
+                    status_code=409, detail="Delivery state changed; refresh replay preview."
+                )
+
+            queued_at = datetime.now(timezone.utc)
+            replay_id = f"rpl_{uuid4().hex[:12]}"
+            updated = await self._db["deliveries"].find_one_and_update(
+                {
+                    "_id": delivery_id,
+                    **self._scope,
+                    "status": "rejected",
+                    "generation": expected_generation,
+                },
+                {
+                    "$set": {"status": "replay_queued", "updated_at": queued_at},
+                    "$inc": {"generation": 1},
+                },
+                return_document=ReturnDocument.AFTER,
+                session=session,
+            )
+            if updated is None:
+                raise HTTPException(
+                    status_code=409, detail="Delivery state changed; refresh replay preview."
+                )
+
+            receipt = schemas.ReplayReceipt(
+                replay_id=replay_id,
+                delivery_id=delivery_id,
+                status="replay_queued",
+                operation_key=updated["operation_key"],
+                reason=cleaned_reason,
+                queued_at=queued_at,
             )
 
-        receipt = schemas.ReplayReceipt(
-            replay_id=replay_id,
-            delivery_id=delivery_id,
-            status="replay_queued",
-            operation_key=updated["operation_key"],
-            reason=cleaned_reason,
-            queued_at=queued_at,
-        )
+            expiry = {"expires_at": updated["expires_at"]} if "expires_at" in updated else {}
+            await self._db["outbox"].insert_one(
+                {
+                    **expiry,
+                    "_id": f"obx_{replay_id}",
+                    "project_id": updated["project_id"],
+                    "aggregate_id": delivery_id,
+                    "event_type": "delivery.replay_requested",
+                    "payload": {
+                        "replay_id": replay_id,
+                        "delivery_id": delivery_id,
+                        "event_id": updated["event_id"],
+                        "endpoint_id": updated["endpoint_id"],
+                        "operation_key": updated["operation_key"],
+                        "generation": updated["generation"],
+                        "reason": cleaned_reason,
+                    },
+                    "status": "pending",
+                    "created_at": queued_at,
+                    "published_at": None,
+                },
+                session=session,
+            )
 
-        await self._db["outbox"].insert_one(
-            {
-                "_id": f"obx_{replay_id}",
-                "project_id": updated["project_id"],
-                "aggregate_id": delivery_id,
-                "event_type": "delivery.replay_requested",
-                "payload": {
+            await self._db["replay_audits"].insert_one(
+                {
+                    **expiry,
+                    "_id": replay_id,
                     "replay_id": replay_id,
                     "delivery_id": delivery_id,
-                    "event_id": updated["event_id"],
-                    "endpoint_id": updated["endpoint_id"],
                     "operation_key": updated["operation_key"],
-                    "generation": updated["generation"],
                     "reason": cleaned_reason,
+                    "queued_at": queued_at.isoformat(),
+                    "request_id": request_id,
                 },
-                "status": "pending",
-                "created_at": queued_at,
-                "published_at": None,
-            }
-        )
+                session=session,
+            )
 
-        await self._db["replay_audits"].insert_one(
-            {
-                "_id": replay_id,
-                "replay_id": replay_id,
-                "delivery_id": delivery_id,
-                "operation_key": updated["operation_key"],
-                "reason": cleaned_reason,
-                "queued_at": queued_at.isoformat(),
-                "request_id": request_id,
-            }
-        )
+            await self._db["replay_idempotency"].insert_one(
+                {
+                    **expiry,
+                    "_id": f"{delivery_id}:{key}",
+                    "project_id": updated["project_id"],
+                    "delivery_id": delivery_id,
+                    "idempotency_key": key,
+                    "reason": cleaned_reason,
+                    "expected_generation": expected_generation,
+                    "receipt": receipt.model_dump(mode="json"),
+                    "created_at": queued_at,
+                },
+                session=session,
+            )
 
-        await self._db["replay_idempotency"].insert_one(
-            {
-                "_id": f"{delivery_id}:{key}",
-                "delivery_id": delivery_id,
-                "idempotency_key": key,
-                "reason": cleaned_reason,
-                "expected_generation": expected_generation,
-                "receipt": receipt.model_dump(mode="json"),
-                "created_at": queued_at,
-            }
-        )
+            return receipt
 
-        return receipt
+        if transaction is not None:
+            return await _execute_replay(transaction)
+        async with self._db.client.start_session() as session:
+            return await session.with_transaction(
+                _execute_replay,
+                write_concern=WriteConcern("majority"),
+            )

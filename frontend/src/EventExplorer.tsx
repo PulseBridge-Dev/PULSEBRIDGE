@@ -3,6 +3,7 @@ import { deliveryStatusLabels, type AttemptSummary, type DeliveryStatus, type Ev
 import { api } from './api'
 import { RetryNotice, retryDeadline } from './RetryNotice'
 import { AttemptEvidence, DeliveryTimeline, attemptLabels } from './DeliveryTimeline'
+import { POLL_INTERVAL_MS, applyRefreshFailure, shouldPoll } from './polling'
 
 type AuditReceipt = {
   replay_id: string
@@ -141,7 +142,7 @@ function EventCard({
         </div>
         <div className="event-summary-actions">
           <span className="event-count">{delivered} of {event.deliveries.length} delivered</span>
-          {!standalone && <a className="cta" href={'#events/' + encodeURIComponent(event.id)}>
+          {!standalone && <a className="cta" href={'#events/' + encodeURIComponent(event.id) + listQuery()}>
             Open event
           </a>}
         </div>
@@ -207,6 +208,16 @@ function EventCard({
                 {delivery.auditReceipt.reason}
               </div>
             )}
+            {delivery.status === 'outcome_unknown' && (
+              <div className="replay-callout blocked" role="note">
+                <strong>Remote outcome unknown</strong>
+                <p>
+                  The destination may have processed this event before the response was lost.
+                  Automatic retries are paused and replay is blocked until you verify operation key{' '}
+                  <code>{delivery.operationKey || delivery.id}</code> on the receiver.
+                </p>
+              </div>
+            )}
             {canReview && (
               <div className="delivery-actions">
                 <button
@@ -250,15 +261,37 @@ const statusPriority: DeliveryStatus[] = [
 ]
 function eventListPath(status: DeliveryStatus | '', cursor: string) {
   const params = new URLSearchParams({ limit: '6' })
+  const { since, until } = eventWindow()
+  if (since && until) {
+    params.set('since', since)
+    params.set('until', until)
+  }
   if (status) params.set('status', status)
   if (cursor) params.set('cursor', cursor)
   return '/v1/events?' + params
 }
 
 // Keep the list position while a detail page loads independently of that list.
+function eventWindow() {
+  const query = new URLSearchParams(location.hash.split('?')[1])
+  const since = query.get('since')
+  const until = query.get('until')
+  const filter = query.get('status')
+  const status: DeliveryStatus | '' = eventFilters.find(value => value === filter) ?? ''
+  return { since, until, filter: status } as const
+}
+
+function listQuery() {
+  const { since, until, filter } = eventWindow()
+  if (!since || !until) return ''
+  const params = new URLSearchParams({ since, until })
+  if (filter) params.set('status', filter)
+  return '?' + params
+}
+
 function useEventListPosition() {
   const [selectedId, setSelectedId] = useState('')
-  const [status, setStatus] = useState<DeliveryStatus | ''>('')
+  const [status, setStatus] = useState<DeliveryStatus | ''>(() => eventWindow().filter)
   const [cursors, setCursors] = useState([''])
   return { selectedId, setSelectedId, status, setStatus, cursors, setCursors }
 }
@@ -267,7 +300,7 @@ export function EventExplorer({ eventId }: { eventId?: string }) {
   const position = useEventListPosition()
   return (
     <EventResults
-      key={eventId === undefined ? 'list' : 'detail-' + eventId}
+      key={eventId === undefined ? 'list' + (eventWindow().since ?? '') : 'detail-' + eventId}
       eventId={eventId}
       position={position}
     />
@@ -286,6 +319,7 @@ function EventResults({ eventId, position }: {
   const [events, setEvents] = useState<EventDetail[]>([])
   const [clockOffset, setClockOffset] = useState(0)
   const [stale, setStale] = useState(false)
+  const [lastUpdatedAt, setLastUpdatedAt] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState(false)
   const [nextCursor, setNextCursor] = useState('')
@@ -294,23 +328,34 @@ function EventResults({ eventId, position }: {
   const detailsRef = useRef<HTMLDivElement>(null)
   const previewRequest = useRef<AbortController | null>(null)
   const dialogRef = useRef<HTMLDialogElement | null>(null)
+  const eventsRef = useRef<EventDetail[]>([])
+
+  eventsRef.current = events
 
   useEffect(() => {
     const controller = new AbortController()
+    let inFlight = false
     let timer: number | undefined
+    function clearTimer() {
+      if (timer !== undefined) {
+        window.clearTimeout(timer)
+        timer = undefined
+      }
+    }
     function schedule(delay: number) {
+      clearTimer()
       timer = window.setTimeout(() => void loadEvents(true), delay)
     }
     async function loadEvents(background = false) {
+      if (inFlight) return
       if (background && (document.hidden || dialogRef.current?.open)) {
-        schedule(3000)
         return
       }
+      inFlight = true
       if (!background) {
-        setLoading(true)
+        if (eventsRef.current.length === 0) setLoading(true)
         setError(false)
         setMissing(false)
-        setStale(false)
         setRequestId('')
       }
       try {
@@ -341,27 +386,43 @@ function EventResults({ eventId, position }: {
         setEvents(pageEvents)
         setClockOffset(offset)
         setStale(false)
+        setLastUpdatedAt(new Date().toISOString())
         setNextCursor(response.headers.get('X-Next-Cursor') ?? '')
-        // One read per page at the earliest deadline. The worker owns dispatch.
-        const deadlines = pageEvents.flatMap(event => event.deliveries.map(retryDeadline))
-          .filter((time): time is number => time !== null)
-        if (deadlines.length) {
-          const wait = Math.min(...deadlines) - Date.now() - offset
-          schedule(wait > 0 ? Math.min(wait + 300, 2147483647) : 3000)
+        if (shouldPoll(standalone, pageEvents, document.hidden, Boolean(dialogRef.current?.open))) {
+          const deadlines = pageEvents.flatMap(event => event.deliveries.map(retryDeadline))
+            .filter((time): time is number => time !== null)
+          if (deadlines.length) {
+            const wait = Math.min(...deadlines) - Date.now() - offset
+            schedule(wait > 0 ? Math.min(wait + 300, POLL_INTERVAL_MS) : POLL_INTERVAL_MS)
+          } else {
+            schedule(POLL_INTERVAL_MS)
+          }
         }
       } catch {
         if (controller.signal.aborted) return
-        if (background) {
-          setStale(true)
-          schedule(10000)
-        } else setError(true)
+        const outcome = applyRefreshFailure(eventsRef.current, background)
+        setStale(outcome.stale)
+        setError(outcome.error)
+        if (outcome.stale && !document.hidden) {
+          schedule(POLL_INTERVAL_MS * 2)
+        }
       } finally {
+        inFlight = false
         if (!controller.signal.aborted) setLoading(false)
       }
     }
+    function handleVisibilityChange() {
+      if (document.hidden) {
+        clearTimer()
+      } else if (shouldPoll(standalone, eventsRef.current, false, Boolean(dialogRef.current?.open))) {
+        void loadEvents(true)
+      }
+    }
+    document.addEventListener('visibilitychange', handleVisibilityChange)
     void loadEvents()
     return () => {
-      window.clearTimeout(timer)
+      document.removeEventListener('visibilitychange', handleVisibilityChange)
+      clearTimer()
       controller.abort()
       previewRequest.current?.abort()
     }
@@ -377,6 +438,12 @@ function EventResults({ eventId, position }: {
     setError(false)
     setNextCursor('')
     setSelectedId('')
+    if (listQuery() && filter !== status) {
+      const query = new URLSearchParams(listQuery())
+      if (filter) query.set('status', filter)
+      else query.delete('status')
+      window.history.replaceState(null, '', '#events?' + query)
+    }
     setStatus(filter)
     setCursors(history)
   }
@@ -482,6 +549,27 @@ function EventResults({ eventId, position }: {
       )
       const payload: unknown = await response.json().catch(() => null)
       if (!response.ok) {
+        if (response.status === 409) {
+          try {
+            const refreshRes = await api(
+              `/v1/deliveries/${encodeURIComponent(reviewTarget.delivery.id)}/preview`,
+            )
+            if (refreshRes.ok) {
+              const refreshed: unknown = await refreshRes.json().catch(() => null)
+              if (
+                refreshed &&
+                typeof refreshed === 'object' &&
+                'delivery_id' in refreshed &&
+                'eligible' in refreshed &&
+                'blockers' in refreshed
+              ) {
+                setPreview(refreshed as ReplayPreview)
+              }
+            }
+          } catch {
+            // Keep the 409 error message if preview refresh fails.
+          }
+        }
         throw new Error(extractErrorMessage(payload, 'Replay request was rejected.'))
       }
 
@@ -528,14 +616,22 @@ function EventResults({ eventId, position }: {
     }
   }
 
+  const { since, until } = eventWindow()
   const controls = standalone ? (
     <div className="detail-navigation">
-      <a href="#events">← Back to events</a>
+      {location.hash.includes('?delivery=')
+        ? <a href="#overview">← Back to incidents</a>
+        : <a href={'#events' + listQuery()}>← Back to events</a>}
       {!missing && !error && <button type="button" className="cta" disabled={loading}
         onClick={refreshResults}>Refresh event</button>}
     </div>
   ) : (
     <div className="event-toolbar">
+      {since && until && (
+        <p className="range-note">
+          {new Date(since).toUTCString()} – {new Date(until).toUTCString()} · <a href="#events">Clear time range</a>
+        </p>
+      )}
       <div className="event-filters" role="group" aria-label="Filter by delivery status">
         <button type="button" aria-pressed={!status} onClick={() => navigate([''], '')}>
           All statuses
@@ -567,9 +663,14 @@ function EventResults({ eventId, position }: {
   return (
     <section aria-label={standalone ? "Event details" : "Recent events"}>
       {controls}
+      {lastUpdatedAt && (
+        <p className="muted" role="status">
+          Last updated <time dateTime={lastUpdatedAt}>{utcClock.format(new Date(lastUpdatedAt))} UTC</time>
+        </p>
+      )}
       {stale && !missing && (
         <p className="retry-stale" role="status">
-          Showing the last saved results. Could not refresh retry status. Checking again shortly.
+          Stale data: showing the last saved results. Could not refresh delivery status. Checking again shortly.
         </p>
       )}
       {banner && (

@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
+    "build:sandbox": "tsc --noEmit && vite build --mode sandbox && node walkthrough.mjs",
     "preview": "vite preview"
   },
   "engines": {

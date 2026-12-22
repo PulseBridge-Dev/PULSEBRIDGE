@@ -1,5 +1,7 @@
+import { OverviewMetrics } from './OverviewMetrics'
 import { Sources } from './Sources'
-import { api } from './api'
+import { SandboxRunner } from './SandboxRunner'
+import { api, hosted } from './api'
 import { Appearance, Brand } from './Site'
 import { EventExplorer } from './EventExplorer'
 import { useEffect, useState } from 'react'
@@ -50,7 +52,11 @@ export function Workspace({ page }: { page: string }) {
 
   const eventId = page.startsWith('events/') ? page.slice('events/'.length) : undefined
   const sources = page === 'sources'
+  const sandbox = page === 'sandbox'
   const overview = page === 'overview'
+  const params = new URLSearchParams(location.hash.split('?')[1])
+  const simulated = hosted || params.get('scope') === 'sandbox'
+  const range = params.get('window') === '1h' ? '1h' : params.get('window') === '7d' ? '7d' : '24h'
   const eventTitle = eventId === undefined ? 'Events' : 'Event details'
   return (
     <div className="local">
@@ -60,6 +66,7 @@ export function Workspace({ page }: { page: string }) {
           <a href="#overview" aria-current={overview ? 'page' : undefined}>
             Overview
           </a>
+          {!hosted && <>
           <a
             href="#events"
             aria-current={page === 'events' || eventId !== undefined ? 'page' : undefined}
@@ -69,74 +76,89 @@ export function Workspace({ page }: { page: string }) {
           <a href="#sources" aria-current={sources ? 'page' : undefined}>
             Sources
           </a>
+          </>}
+          <a href="#sandbox" aria-current={sandbox ? 'page' : undefined}>
+            Sandbox
+          </a>
         </nav>
         <Appearance />
-        <a className="cta" href={import.meta.env.API_DOCS_URL}>API docs</a>
+        {hosted ? <a className="cta" href="/walkthrough/">Walkthrough</a>
+          : <a className="cta" href={import.meta.env.API_DOCS_URL}>API docs</a>}
       </header>
       <main>
         <div className="split">
-          <span>Local workspace</span>
+          <span>{hosted ? 'Public demo' : 'Local workspace'}</span>
           <span className={'status ' + health} role="status">
             {statusLabels[health]}
           </span>
         </div>
-        <h1>{overview ? 'Overview' : sources ? 'Sources' : eventTitle}</h1>
+        <h1>{overview ? 'Overview' : sources ? 'Sources' : sandbox ? 'Sandbox' : eventTitle}</h1>
         {eventId === undefined && (
           <p>
             {overview
-              ? 'Check the database connection and inspect recent deliveries.'
+              ? 'Track delivery outcomes and investigate failures.'
               : sources
                 ? 'Connect a sending application and choose where its events go.'
-                : 'Select an event to preview its deliveries. Choose Open event for a direct link.'}
+                : sandbox
+                  ? hosted
+                    ? 'Send a signed sample event to three simulated receivers. Only this browser can open the run.'
+                    : 'Inspect a simulated delivery failure without contacting a live receiver.'
+                  : 'Select an event to preview its deliveries, inspect unknown outcomes by operation key, or open a direct link.'}
           </p>
         )}
         {overview ? (
-          <section
-            className="card connection"
-            aria-labelledby="connection-title"
-          >
-            <div className="card-heading">
-              <div>
-                <h2 id="connection-title">Backend connection</h2>
-                <p>
-                  {health === 'offline'
-                    ? 'Check FastAPI and the configured MongoDB connection.'
-                    : 'FastAPI checks MongoDB before reporting readiness.'}
-                </p>
+          <>
+            <OverviewMetrics key={simulated ? 'sandbox' : range} sandbox={simulated} range={range}
+              onRefresh={() => setChecks(count => count + 1)} />
+            {hosted ? <a href="#sandbox" className="jump">Open sandbox →</a> : <section
+              className="card connection"
+              aria-labelledby="connection-title"
+            >
+              <div className="card-heading">
+                <div>
+                  <h2 id="connection-title">Backend connection</h2>
+                  <p>
+                    {health === 'offline'
+                      ? 'Check FastAPI and the configured MongoDB connection.'
+                      : 'FastAPI checks MongoDB before reporting readiness.'}
+                  </p>
+                </div>
+                <button
+                  className="primary"
+                  disabled={health === 'checking'}
+                  onClick={() => {
+                    setHealth('checking')
+                    setChecks((count) => count + 1)
+                  }}
+                >
+                  Check connection
+                </button>
               </div>
-              <button
-                className="primary"
-                disabled={health === 'checking'}
-                onClick={() => {
-                  setHealth('checking')
-                  setChecks((count) => count + 1)
-                }}
-              >
-                Check connection
-              </button>
-            </div>
-            <div className="endpoint">
-              <div>
-                <span className="method">GET</span>
-                <code>/readyz</code>
+              <div className="endpoint">
+                <div>
+                  <span className="method">GET</span>
+                  <code>/readyz</code>
+                </div>
+                <a
+                  href={import.meta.env.API_DOCS_URL}
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  Open API docs ↗
+                </a>
               </div>
-              <a
-                href={import.meta.env.API_DOCS_URL}
-                target="_blank"
-                rel="noreferrer"
-              >
-                Open API docs ↗
-              </a>
-            </div>
-          </section>
+            </section>}
+          </>
         ) : sources ? (
           <Sources />
+        ) : sandbox ? (
+          <SandboxRunner />
         ) : (
-          <EventExplorer eventId={eventId} />
+          <EventExplorer key={params.get('since') ?? 'all'} eventId={eventId} />
         )}
 
-        {overview && <a className="jump" href="#sources">Configure sources and destinations</a>}
-        {overview && (
+        {!hosted && overview && <a className="jump" href="#sources">Configure sources and destinations</a>}
+        {!hosted && overview && (
           <a className="jump" href="#events">
             View recent events →
           </a>
