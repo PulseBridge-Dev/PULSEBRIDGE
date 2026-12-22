@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client'
 import { Site } from './Site'
 import { Workspace } from './Workspace'
 import './styles.css'
+import { hosted } from './api'
 function App() {
   const [page, setPage] = useState(location.hash.slice(1))
   useLayoutEffect(() => {
@@ -15,8 +16,9 @@ function App() {
       document.getElementById(page)?.scrollIntoView()
     else window.scrollTo(0, 0)
   }, [page])
-  return page === 'overview' || page === 'events' || page.startsWith('events/') || page === 'sources' || page.split('?')[0] === 'sandbox' ? (
-    <Workspace page={page.split('?')[0]} />
+  const route = page.split('?')[0]
+  return ['overview', 'events', 'sources', 'sandbox'].includes(route) || route.startsWith('events/') ? (
+    <Workspace page={hosted && route !== 'overview' ? 'sandbox' : route} />
   ) : (
     <Site />
   )
