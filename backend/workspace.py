@@ -9,10 +9,12 @@ from pymongo.errors import PyMongoError
 
 if __package__:
     from . import schemas
+    from .metrics import Metrics, Window, project_metrics
     from .incidents import Incident, group_incidents
     from .intake import IDENTIFIER
 else:
     import schemas
+    from metrics import Metrics, Window, project_metrics
     from incidents import Incident, group_incidents
     from intake import IDENTIFIER
 
@@ -85,6 +87,14 @@ def utc(value):
     return value if value is None or value.tzinfo else value.replace(tzinfo=timezone.utc)
 
 
+def event_period(since: datetime | None, until: datetime | None) -> dict | None:
+    if since is None and until is None:
+        return None
+    if not since or not until or not since.tzinfo or not until.tzinfo or since >= until:
+        raise HTTPException(400)
+    return {"$gte": since, "$lte": until}
+
+
 def next_cursor(project: str, status: schemas.DeliveryStatus | None, event: dict) -> str:
     position = [project, status, utc(event["created_at"]).isoformat(), event["event_id"]]
     return urlsafe_b64encode(json.dumps(position).encode()).decode().rstrip("=")
@@ -131,6 +141,8 @@ async def recent_events(
     response: Response,
     project_id: str | None = None,
     status: schemas.DeliveryStatus | None = Query(None, description="Match any current delivery"),
+    since: datetime | None = None,
+    until: datetime | None = None,
     cursor: str | None = Query(None, max_length=768),
     limit: int = Query(50, ge=1, le=100),
 ):
@@ -139,15 +151,17 @@ async def recent_events(
     response.headers["Cache-Control"] = "no-store"
     if project_id is not None and project_id != project:
         raise HTTPException(403)
-    boundary = cursor_boundary(cursor, project, status) if cursor is not None else None
+    period = event_period(since, until)
+    scope = f"{project}/{since.isoformat()}/{until.isoformat()}" if since and until else project
+    boundary = cursor_boundary(cursor, scope, status) if cursor is not None else None
     if not project:
         await db.command("ping")
         return []
 
-    events = await read_events(db, project, limit + 1, boundary=boundary, status=status)
+    events = await read_events(db, project, limit + 1, boundary=boundary, status=status, period=period)
     if len(events) > limit:
         events.pop()
-        response.headers["X-Next-Cursor"] = next_cursor(project, status, events[-1])
+        response.headers["X-Next-Cursor"] = next_cursor(scope, status, events[-1])
     response.headers["X-PB-Server-Time"] = datetime.now(timezone.utc).isoformat()
     return events
 
@@ -193,10 +207,12 @@ ATTEMPT_EVIDENCE = {
 
 async def read_events(
     db, project: str, count: int, *, event_id: str | None = None,
-    boundary: list[dict] | None = None, status: schemas.DeliveryStatus | None = None,
+    period: dict | None = None, boundary: list[dict] | None = None, status: schemas.DeliveryStatus | None = None,
 ) -> list[dict]:
     """Apply the same project scope, field allowlist and UTC conversion to both reads."""
     match = {"project_id": project}
+    if period:
+        match["created_at"] = period
     if event_id is not None:
         match["event_id"] = event_id
     if boundary is not None:
@@ -257,7 +273,10 @@ async def read_events(
 
 @router.get("/v1/projects/{project_id}/incidents", response_model=list[Incident])
 @router.get("/v1/incidents", response_model=list[Incident])
-async def recent_incidents(request: Request, response: Response, project_id: str | None = None):
+async def recent_incidents(
+    request: Request, response: Response, project_id: str | None = None,
+    since: datetime | None = None, until: datetime | None = None,
+):
     """Group unresolved attempts in the last 200 updated deliveries for this workspace."""
     project = request.app.state.project
     response.headers["Cache-Control"] = "no-store"
@@ -266,6 +285,10 @@ async def recent_incidents(request: Request, response: Response, project_id: str
     if not project:
         return []
     db = database(request)
+    parent = {"project_id": project}
+    period = event_period(since, until)
+    if period:
+        parent["created_at"] = period
     pipeline = [
         {"$match": {"project_id": project}},
         {"$sort": {"updated_at": -1, "_id": -1}},
@@ -277,7 +300,7 @@ async def recent_incidents(request: Request, response: Response, project_id: str
         }},
         {"$lookup": {
             "from": "events", "localField": "event_id", "foreignField": "event_id",
-            "pipeline": [{"$match": {"project_id": project}}, {"$project": {"_id": 1}}, {"$limit": 1}],
+            "pipeline": [{"$match": parent}, {"$project": {"_id": 1}}, {"$limit": 1}],
             "as": "parent",
         }},
         {"$match": {"parent.0": {"$exists": True}}},
@@ -287,3 +310,17 @@ async def recent_incidents(request: Request, response: Response, project_id: str
             return group_incidents(await cursor.to_list(length=200))
     except PyMongoError:
         raise HTTPException(503, headers={"Retry-After": "2"}) from None
+
+
+@router.get("/v1/projects/{project_id}/metrics", response_model=Metrics)
+@router.get("/v1/metrics", response_model=Metrics | None)
+async def overview_metrics(request: Request, response: Response, project_id: str | None = None,
+                           window: Window = "24h"):
+    """Delivery counts for events received in this window, plus current queue and worker state."""
+    response.headers["Cache-Control"] = "no-store"
+    project = request.app.state.project
+    if project_id is not None and project_id != project:
+        raise HTTPException(403)
+    if not project:
+        return None
+    return await project_metrics(database(request), project, window)
