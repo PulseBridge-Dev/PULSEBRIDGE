@@ -142,7 +142,7 @@ function EventCard({
         </div>
         <div className="event-summary-actions">
           <span className="event-count">{delivered} of {event.deliveries.length} delivered</span>
-          {!standalone && <a className="cta" href={'#events/' + encodeURIComponent(event.id)}>
+          {!standalone && <a className="cta" href={'#events/' + encodeURIComponent(event.id) + listQuery()}>
             Open event
           </a>}
         </div>
@@ -261,15 +261,37 @@ const statusPriority: DeliveryStatus[] = [
 ]
 function eventListPath(status: DeliveryStatus | '', cursor: string) {
   const params = new URLSearchParams({ limit: '6' })
+  const { since, until } = eventWindow()
+  if (since && until) {
+    params.set('since', since)
+    params.set('until', until)
+  }
   if (status) params.set('status', status)
   if (cursor) params.set('cursor', cursor)
   return '/v1/events?' + params
 }
 
 // Keep the list position while a detail page loads independently of that list.
+function eventWindow() {
+  const query = new URLSearchParams(location.hash.split('?')[1])
+  const since = query.get('since')
+  const until = query.get('until')
+  const filter = query.get('status')
+  const status: DeliveryStatus | '' = eventFilters.find(value => value === filter) ?? ''
+  return { since, until, filter: status } as const
+}
+
+function listQuery() {
+  const { since, until, filter } = eventWindow()
+  if (!since || !until) return ''
+  const params = new URLSearchParams({ since, until })
+  if (filter) params.set('status', filter)
+  return '?' + params
+}
+
 function useEventListPosition() {
   const [selectedId, setSelectedId] = useState('')
-  const [status, setStatus] = useState<DeliveryStatus | ''>('')
+  const [status, setStatus] = useState<DeliveryStatus | ''>(() => eventWindow().filter)
   const [cursors, setCursors] = useState([''])
   return { selectedId, setSelectedId, status, setStatus, cursors, setCursors }
 }
@@ -278,7 +300,7 @@ export function EventExplorer({ eventId }: { eventId?: string }) {
   const position = useEventListPosition()
   return (
     <EventResults
-      key={eventId === undefined ? 'list' : 'detail-' + eventId}
+      key={eventId === undefined ? 'list' + (eventWindow().since ?? '') : 'detail-' + eventId}
       eventId={eventId}
       position={position}
     />
@@ -416,6 +438,12 @@ function EventResults({ eventId, position }: {
     setError(false)
     setNextCursor('')
     setSelectedId('')
+    if (listQuery() && filter !== status) {
+      const query = new URLSearchParams(listQuery())
+      if (filter) query.set('status', filter)
+      else query.delete('status')
+      window.history.replaceState(null, '', '#events?' + query)
+    }
     setStatus(filter)
     setCursors(history)
   }
@@ -588,16 +616,22 @@ function EventResults({ eventId, position }: {
     }
   }
 
+  const { since, until } = eventWindow()
   const controls = standalone ? (
     <div className="detail-navigation">
       {location.hash.includes('?delivery=')
         ? <a href="#overview">← Back to incidents</a>
-        : <a href="#events">← Back to events</a>}
+        : <a href={'#events' + listQuery()}>← Back to events</a>}
       {!missing && !error && <button type="button" className="cta" disabled={loading}
         onClick={refreshResults}>Refresh event</button>}
     </div>
   ) : (
     <div className="event-toolbar">
+      {since && until && (
+        <p className="range-note">
+          {new Date(since).toUTCString()} – {new Date(until).toUTCString()} · <a href="#events">Clear time range</a>
+        </p>
+      )}
       <div className="event-filters" role="group" aria-label="Filter by delivery status">
         <button type="button" aria-pressed={!status} onClick={() => navigate([''], '')}>
           All statuses
