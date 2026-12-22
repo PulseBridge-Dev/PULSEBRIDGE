@@ -1,0 +1,37 @@
+# Disposable local rehearsal only. The database has no published port.
+name: pulsebridge-demo
+services:
+  mongo:
+    image: mongo:8.0
+    command: ["mongod", "--replSet", "demo", "--bind_ip_all", "--oplogSize", "100", "--wiredTigerCacheSizeGB", "0.25"]
+    healthcheck:
+      test:
+        - CMD
+        - mongosh
+        - --quiet
+        - --eval
+        - >-
+          try { if (!db.hello().isWritablePrimary) {
+            rs.initiate({_id:'demo',members:[{_id:0,host:'mongo:27017'}]});
+            quit(1)
+          } } catch (e) { quit(1) }
+      interval: 10s
+      timeout: 6s
+      retries: 10
+  sandbox:
+    image: pulsebridge-sandbox:local
+    build: .
+    ports:
+      - "127.0.0.1:8030:8000"
+    depends_on:
+      mongo:
+        condition: service_healthy
+    environment:
+      PB_SANDBOX_MONGODB_URI: mongodb://mongo:27017/?replicaSet=demo
+      PB_SANDBOX_SECRET: ${PB_SANDBOX_SECRET:?Generate a local sandbox key}
+      PB_SANDBOX_ADMIN_TOKEN: ${PB_SANDBOX_ADMIN_TOKEN:?Generate a local operator token}
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/api/readyz', timeout=5)"]
+      interval: 10s
+      timeout: 7s
+      retries: 6

@@ -1,0 +1,15 @@
+services:
+  - type: web
+    name: pulsebridge-sandbox
+    runtime: docker
+    plan: free
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /api/readyz
+    autoDeployTrigger: 'off'
+    envVars:
+      - key: PB_SANDBOX_MONGODB_URI
+        sync: false
+      - key: PB_SANDBOX_SECRET
+        generateValue: true
+      - key: PB_SANDBOX_ADMIN_TOKEN
+        generateValue: true
