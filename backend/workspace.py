@@ -9,9 +9,11 @@ from pymongo.errors import PyMongoError
 
 if __package__:
     from . import schemas
+    from .incidents import Incident, group_incidents
     from .intake import IDENTIFIER
 else:
     import schemas
+    from incidents import Incident, group_incidents
     from intake import IDENTIFIER
 
 router = APIRouter(tags=["Workspace"])
@@ -251,3 +253,37 @@ async def read_events(
                 if attempt["outcome"] != "replay_queued"
             ]
     return events
+
+
+@router.get("/v1/projects/{project_id}/incidents", response_model=list[Incident])
+@router.get("/v1/incidents", response_model=list[Incident])
+async def recent_incidents(request: Request, response: Response, project_id: str | None = None):
+    """Group unresolved attempts in the last 200 updated deliveries for this workspace."""
+    project = request.app.state.project
+    response.headers["Cache-Control"] = "no-store"
+    if project_id is not None and project_id != project:
+        raise HTTPException(403)
+    if not project:
+        return []
+    db = database(request)
+    pipeline = [
+        {"$match": {"project_id": project}},
+        {"$sort": {"updated_at": -1, "_id": -1}},
+        {"$limit": 200},
+        {"$project": {
+            "event_id": 1, "endpoint_id": 1, "destination_name": 1, "status": 1,
+            "attempts.attempt_id": 1, "attempts.attempt_number": 1, "attempts.outcome": 1,
+            "attempts.started_at": 1, "attempts.http_status": 1, "attempts.latency_ms": 1,
+        }},
+        {"$lookup": {
+            "from": "events", "localField": "event_id", "foreignField": "event_id",
+            "pipeline": [{"$match": {"project_id": project}}, {"$project": {"_id": 1}}, {"$limit": 1}],
+            "as": "parent",
+        }},
+        {"$match": {"parent.0": {"$exists": True}}},
+    ]
+    try:
+        async with await db.deliveries.aggregate(pipeline, maxTimeMS=10000) as cursor:
+            return group_incidents(await cursor.to_list(length=200))
+    except PyMongoError:
+        raise HTTPException(503, headers={"Retry-After": "2"}) from None

@@ -18,6 +18,11 @@ from pydantic import BaseModel, ConfigDict
 from pymongo.asynchronous.database import AsyncDatabase
 from pymongo.write_concern import WriteConcern
 
+if __package__:
+    from .incidents import Incident, group_incidents
+else:
+    from incidents import Incident, group_incidents
+
 ScenarioId = Literal["timeout_blocked", "confirmed_rejection"]
 
 DEFAULT_RUN_TTL_SECONDS = 1800
@@ -46,6 +51,7 @@ class SandboxRunResponse(BaseModel):
     updated_at: datetime
     expires_at: datetime
     event: dict[str, Any]
+    incidents: list[Incident]
 
 
 def _utc_now() -> datetime:
@@ -196,6 +202,11 @@ def _to_response(doc: dict[str, Any]) -> SandboxRunResponse:
         updated_at=_as_utc(doc["updated_at"]),
         expires_at=_as_utc(doc["expires_at"]),
         event=doc["event"],
+        incidents=group_incidents([
+            {**d, "_id": d["delivery_id"], "endpoint_id": d["destination_id"],
+             "event_id": doc["event"]["event_id"]}
+            for d in doc["event"]["deliveries"]
+        ]),
     )
 
 
