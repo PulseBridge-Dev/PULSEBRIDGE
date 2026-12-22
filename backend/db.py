@@ -50,15 +50,17 @@ def has_mongo_uri(env_path: Path | None = None) -> bool:
     return bool(os.getenv("MONGODB_URI", "").strip())
 
 
-def create_mongo_client(uri: str) -> AsyncMongoClient:
+def create_mongo_client(
+    uri: str, *, selection_ms: int = 5000, connect_ms: int = 5000,
+) -> AsyncMongoClient:
     try:
         return AsyncMongoClient(
             uri,
             server_api=ServerApi("1"),
             maxPoolSize=50,
             minPoolSize=1,
-            serverSelectionTimeoutMS=5000,
-            connectTimeoutMS=5000,
+            serverSelectionTimeoutMS=selection_ms,
+            connectTimeoutMS=connect_ms,
         )
     except PyMongoError:
         raise MongoConnectionError(

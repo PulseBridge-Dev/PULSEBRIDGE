@@ -1,4 +1,5 @@
 """End-to-end sandbox checks. Never use an external MongoDB deployment."""
+import asyncio
 import os
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -34,6 +35,19 @@ def demo(monkeypatch):
                 yield client, mongo[hosted.DATABASE]
         finally:
             mongo.drop_database(hosted.DATABASE)
+
+
+def test_atlas_discovery_timeout_is_scoped_to_sandbox(demo):
+    client, _ = demo
+    options = client.app.state.sandbox_store.db.client.options
+    assert options.server_selection_timeout == 45
+    assert options.pool_options.connect_timeout == 20
+    private = hosted.db.create_mongo_client("mongodb://127.0.0.1/?connect=false")
+    try:
+        assert private.options.server_selection_timeout == 5
+        assert private.options.pool_options.connect_timeout == 5
+    finally:
+        asyncio.run(private.close())
 
 
 def start(client, scenario):

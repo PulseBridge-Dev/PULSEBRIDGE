@@ -31,7 +31,8 @@ async def lifespan(app: FastAPI):
     if not uri or min(len(secret), len(admin)) < 32 or secret == admin:
         raise RuntimeError("Set a dedicated sandbox URI and two distinct secrets of at least 32 bytes.")
     sandbox._sandbox_limits()
-    client = db.create_mongo_client(uri)
+    # Cold SRV discovery and replica selection can outlast a single TCP connection.
+    client = db.create_mongo_client(uri, selection_ms=45000, connect_ms=20000)
     try:
         database = client[DATABASE]
         await db.ensure_indexes(database)
