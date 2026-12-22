@@ -163,6 +163,18 @@ backend/.venv/Scripts/python.exe -m pytest backend/tests/test_retry.py backend/t
 
 The controlled receiver test advances a test clock to just before a 95-second deadline, then to the deadline itself. Four workers compete for one retry. Orders returns 429 then 204, and Team Chat receives only its original request.
 
+### Inspect an incident
+
+Open [Sandbox](http://127.0.0.1:5173/#sandbox) with the API and frontend running. Choose **CRM timeout** and **Start run**. The CRM card explains the HTTP 429 and the following five-second timeout. **View timeline** opens CRM attempt #2 with keyboard focus. A timeout leaves the remote outcome unknown. Check the receiver's records before any resend. **Reset run** restores the fixture. Try **HTTP 422 rejection** for a confirmed rejection. Neither scenario sends a live request.
+
+In [Overview](http://127.0.0.1:5173/#overview), **Refresh incidents** reads the configured project. The API groups consecutive failures by destination, result class and recovery state within fixed five-minute UTC windows across the last 200 updated deliveries. Counts distinguish events from attempts. A success breaks a streak. Older outcomes stay on the timeline when a delivery changes category. Expand **Earlier attempts** to inspect each affected event.
+
+- `GET /v1/projects/{project_id}/incidents` rejects other projects. `GET /v1/incidents` uses the server's configured project.
+- Cards show the destination label, event and attempt references, delivery state, response code and timing. They exclude raw receiver messages, URLs, payloads, operation keys and session tokens. The receiver's operation key is available in delivery details.
+- Sandbox links stay in their originating run. An expired or mismatched target never selects a different attempt. A card link only navigates. Replay still requires the existing eligibility checks.
+
+From the repository root, run `node --test frontend/src/*.test.mjs` and `backend/.venv/Scripts/python.exe -m pytest backend/tests/test_incidents.py -q`. Set the local replica set port as described under **Verify a payment delivery locally** to include the project isolation test.
+
 ### Connect a real application
 
 1. Open [Sources](http://localhost:5173/#sources) on the computer running the API. Choose **Connect a source**. Enter your project, sending application and one to three public HTTPS receivers. Each source sends every accepted event to its own destinations. Use unique destination names within the project. Only enable retries for a receiver that enforces the Idempotency-Key header.
