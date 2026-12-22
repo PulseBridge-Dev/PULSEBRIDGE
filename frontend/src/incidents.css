@@ -1,0 +1,85 @@
+.project-incidents, .sandbox-panel, .incident-list {
+  display: grid;
+  gap: 16px;
+  grid-template-columns: minmax(0, 1fr);
+}
+.project-incidents { margin-bottom: 28px; }
+.project-incidents > header, .incident header, .run-heading, .incident-meta, .evidence-link,
+.scenario-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+}
+.project-incidents > header h2, .run-heading h2 { font-size: 22px; letter-spacing: -.035em; }
+.project-incidents > p, .incident p { font-size: 14px; }
+.project-incidents > button { justify-self: start; }
+.incident, .incident-empty, .scenario-panel {
+  padding: clamp(16px, 3vw, 24px);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 20px;
+  overflow-wrap: anywhere;
+}
+.incident { --signal: var(--warning); }
+.incident[data-state='rejected'] { --signal: var(--danger); }
+.incident header span {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 700;
+  font-size: 13px;
+  color: var(--signal);
+}
+.incident header span::before {
+  content: '';
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.incident h3 { font-size: 18px; letter-spacing: -.025em; }
+.incident p { margin-block: 8px 14px; max-width: 78ch; color: var(--foreground); }
+.incident-meta, .run-heading span, .evidence-link > span > span {
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 500;
+}
+.incident-meta time { font-family: var(--mono); }
+.evidence-link {
+  padding: 12px 14px;
+  margin-top: 14px;
+  border-radius: 12px;
+  background: var(--accent-wash);
+  font-size: 14px;
+}
+.evidence-link > span { display: grid; gap: 2px; min-width: 0; }
+.evidence-link code { color: var(--foreground); }
+.evidence-link:hover { text-decoration: none; background: var(--surface-hover); }
+.evidence-link:hover strong { text-decoration: underline; text-underline-offset: 4px; }
+.incident summary, .run-details summary {
+  color: var(--accent);
+  font-weight: 650;
+  font-size: 14px;
+  padding-block: 12px;
+  cursor: pointer;
+}
+.incident details { margin-top: 8px; }
+.run-heading { margin: 12px 0 14px; overflow-wrap: anywhere; }
+.scenario-actions { justify-content: flex-start; margin-top: 18px; gap: 10px; }
+.scenario-panel .event-filters button { padding: 8px 14px; min-height: 44px; font-size: 14px; }
+.scenario-panel [role='alert'], .project-incidents [role='alert'] { color: var(--danger); margin-top: 8px; }
+.sandbox-history { margin-top: 16px; }
+.sandbox-history .delivery-timeline { border-top: none; }
+.run-details { border-top: 1px solid var(--border); padding: 4px clamp(16px, 3vw, 26px); overflow-wrap: anywhere; }
+.run-details p { margin-bottom: 10px; }
+.linked-attempt details { background: var(--accent-wash); border-radius: 12px; }
+.linked-attempt summary { scroll-margin-top: 142px; }
+@media (max-width: 480px) {
+  .local .bar nav { gap: 0; justify-content: space-between; }
+  .local .bar nav a { font-size: 13px; padding-inline: 6px; }
+  .scenario-panel .event-filters button { font-size: 13px; padding-inline: 8px; }
+  .evidence-link { align-items: flex-start; flex-direction: column; }
+  .incident-meta { gap: 4px; }
+}

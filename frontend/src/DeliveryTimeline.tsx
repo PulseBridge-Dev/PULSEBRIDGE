@@ -1,3 +1,5 @@
+import { useEffect, useRef } from 'react'
+import { matchesTarget } from './incidents'
 import type { AttemptOutcome, AttemptSummary, DeliveryStatus } from './events'
 
 export const attemptLabels: Record<AttemptOutcome, string> = {
@@ -51,7 +53,11 @@ export function AttemptEvidence({ attempt, delivery }: {
   )
 }
 
-export function DeliveryTimeline({ deliveries }: { deliveries: Destination[] }) {
+export function DeliveryTimeline({ deliveries, run }: { deliveries: Destination[]; run?: string }) {
+  const target = useRef<HTMLDetailsElement>(null)
+  const query = new URLSearchParams(location.hash.split('?')[1])
+  const requested = query.has('attempt') || query.has('delivery')
+  const matchingRun = (query.get('run') ?? undefined) === run
   const entries = deliveries.flatMap(delivery =>
     delivery.attempts.map(attempt => ({ delivery, attempt })),
   ).sort((a, b) =>
@@ -60,19 +66,33 @@ export function DeliveryTimeline({ deliveries }: { deliveries: Destination[] }) 
     || a.attempt.attempt_id.localeCompare(b.attempt.attempt_id),
   )
 
+  const linked = matchingRun && entries.find(({ delivery, attempt }) =>
+    matchesTarget(query, delivery.id, attempt.attempt_id),
+  )
+  const key = linked && location.hash
+  useEffect(() => {
+    if (!key || !target.current) return
+    const details = target.current
+    details.open = true
+    details.querySelector('summary')?.focus({ preventScroll: true })
+    details.scrollIntoView({ block: 'center' })
+  }, [key])
+
   return (
     <section className="delivery-timeline" aria-label="Delivery timeline">
       <header>
         <h3>Delivery timeline</h3>
         <span>{entries.length} {entries.length === 1 ? 'attempt' : 'attempts'} · UTC</span>
       </header>
+      {requested && !linked && <p role="status">This attempt is unavailable in the current timeline.</p>}
       {entries.length === 0 ? (
         <p>Attempts appear here after the worker records a result. Refresh the event to check again.</p>
       ) : (
         <ol>
           {entries.map(({ attempt, delivery }) => (
-            <li key={attempt.attempt_id} data-outcome={attempt.outcome}>
-              <details>
+            <li key={delivery.id + '/' + attempt.attempt_id} data-outcome={attempt.outcome}
+              className={linked && linked.attempt === attempt ? 'linked-attempt' : undefined}>
+              <details ref={linked && linked.attempt === attempt ? target : undefined}>
                 <summary>
                   <span className="timeline-target">
                     <strong>{delivery.destination}</strong>
