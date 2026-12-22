@@ -72,6 +72,17 @@ class Receipt(IntakeReceipt):
     request_id: str
 
 
+def signed_body(event_id: str, secret: str, raw: bytes) -> dict[str, str]:
+    stamp = str(int(time.time()))
+    message = f"{stamp}.{event_id}.".encode() + raw
+    return {
+        "Content-Type": "application/json",
+        "X-PB-Event-ID": event_id,
+        "X-PB-Timestamp": stamp,
+        "X-PB-Signature": hmac.digest(secret.encode(), message, "sha256").hex(),
+    }
+
+
 def verify(headers, body: bytes, secret: bytes) -> str:
     event_id = headers.get("X-PB-Event-ID", "")
     stamp = headers.get("X-PB-Timestamp", "")
@@ -159,7 +170,8 @@ async def receive(endpoint_id: str, request: Request) -> Receipt:
     )
 
 
-async def persist(db, source: Source, external: str, event_type: str, raw: bytes):
+async def persist(db, source: Source, external: str, event_type: str, raw: bytes, *,
+                  transaction=None, expires_at: datetime | None = None):
     scope = {
         "org_id": source.org_id,
         "project_id": source.project_id,
@@ -254,11 +266,17 @@ async def persist(db, source: Source, external: str, event_type: str, raw: bytes
             "receipt": receipt,
             "created_at": now,
         }
+        if expires_at is not None:
+            event["payload_expires_at"] = expires_at
+            for row in (event, *deliveries, *jobs):
+                row["expires_at"] = expires_at
         await db.events.insert_one(event, session=session)
         await db.deliveries.insert_many(deliveries, session=session)
         await db.outbox.insert_many(jobs, session=session)
         return event, False
 
+    if transaction is not None:
+        return await commit(transaction)
     async with db.client.start_session() as session:
         try:
             return await session.with_transaction(

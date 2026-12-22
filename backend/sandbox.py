@@ -19,8 +19,10 @@ from pymongo.asynchronous.database import AsyncDatabase
 from pymongo.write_concern import WriteConcern
 
 if __package__:
+    from .metrics import Metrics, sandbox_metrics
     from .incidents import Incident, group_incidents
 else:
+    from metrics import Metrics, sandbox_metrics
     from incidents import Incident, group_incidents
 
 ScenarioId = Literal["timeout_blocked", "confirmed_rejection"]
@@ -52,6 +54,9 @@ class SandboxRunResponse(BaseModel):
     expires_at: datetime
     event: dict[str, Any]
     incidents: list[Incident]
+    metrics: Metrics
+    replay_id: str | None = None
+    receipt_confirmed: bool = False
 
 
 def _utc_now() -> datetime:
@@ -202,6 +207,9 @@ def _to_response(doc: dict[str, Any]) -> SandboxRunResponse:
         updated_at=_as_utc(doc["updated_at"]),
         expires_at=_as_utc(doc["expires_at"]),
         event=doc["event"],
+        metrics=sandbox_metrics(doc["event"]),
+        replay_id=doc.get("replay_id"),
+        receipt_confirmed=doc.get("receipt_confirmed", False),
         incidents=group_incidents([
             {**d, "_id": d["delivery_id"], "endpoint_id": d["destination_id"],
              "event_id": doc["event"]["event_id"]}
