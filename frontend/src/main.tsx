@@ -15,8 +15,8 @@ function App() {
       document.getElementById(page)?.scrollIntoView()
     else window.scrollTo(0, 0)
   }, [page])
-  return page === 'overview' || page === 'events' || page.startsWith('events/') || page === 'sources' ? (
-    <Workspace page={page} />
+  return page === 'overview' || page === 'events' || page.startsWith('events/') || page === 'sources' || page.split('?')[0] === 'sandbox' ? (
+    <Workspace page={page.split('?')[0]} />
   ) : (
     <Site />
   )

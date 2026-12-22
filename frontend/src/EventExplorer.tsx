@@ -307,11 +307,12 @@ function EventResults({ eventId, position }: {
   const previewRequest = useRef<AbortController | null>(null)
   const dialogRef = useRef<HTMLDialogElement | null>(null)
   const eventsRef = useRef<EventDetail[]>([])
-  const inFlightRef = useRef(false)
+
   eventsRef.current = events
 
   useEffect(() => {
     const controller = new AbortController()
+    let inFlight = false
     let timer: number | undefined
     function clearTimer() {
       if (timer !== undefined) {
@@ -324,11 +325,11 @@ function EventResults({ eventId, position }: {
       timer = window.setTimeout(() => void loadEvents(true), delay)
     }
     async function loadEvents(background = false) {
-      if (inFlightRef.current) return
+      if (inFlight) return
       if (background && (document.hidden || dialogRef.current?.open)) {
         return
       }
-      inFlightRef.current = true
+      inFlight = true
       if (!background) {
         if (eventsRef.current.length === 0) setLoading(true)
         setError(false)
@@ -384,7 +385,7 @@ function EventResults({ eventId, position }: {
           schedule(POLL_INTERVAL_MS * 2)
         }
       } finally {
-        inFlightRef.current = false
+        inFlight = false
         if (!controller.signal.aborted) setLoading(false)
       }
     }
@@ -589,7 +590,9 @@ function EventResults({ eventId, position }: {
 
   const controls = standalone ? (
     <div className="detail-navigation">
-      <a href="#events">← Back to events</a>
+      {location.hash.includes('?delivery=')
+        ? <a href="#overview">← Back to incidents</a>
+        : <a href="#events">← Back to events</a>}
       {!missing && !error && <button type="button" className="cta" disabled={loading}
         onClick={refreshResults}>Refresh event</button>}
     </div>

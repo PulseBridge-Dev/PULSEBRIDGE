@@ -1,3 +1,4 @@
+import { ProjectIncidents } from './IncidentCards'
 import { Sources } from './Sources'
 import { SandboxRunner } from './SandboxRunner'
 import { api } from './api'
@@ -89,53 +90,56 @@ export function Workspace({ page }: { page: string }) {
         {eventId === undefined && (
           <p>
             {overview
-              ? 'Check the database connection and inspect recent deliveries.'
+              ? 'Investigate delivery failures and check the workspace connection.'
               : sources
                 ? 'Connect a sending application and choose where its events go.'
                 : sandbox
-                  ? 'Run isolated, fixture-only webhook recovery scenarios in this browser session.'
+                  ? 'Inspect a simulated delivery failure without contacting a live receiver.'
                   : 'Select an event to preview its deliveries, inspect unknown outcomes by operation key, or open a direct link.'}
           </p>
         )}
         {overview ? (
-          <section
-            className="card connection"
-            aria-labelledby="connection-title"
-          >
-            <div className="card-heading">
-              <div>
-                <h2 id="connection-title">Backend connection</h2>
-                <p>
-                  {health === 'offline'
-                    ? 'Check FastAPI and the configured MongoDB connection.'
-                    : 'FastAPI checks MongoDB before reporting readiness.'}
-                </p>
+          <>
+            <ProjectIncidents />
+            <section
+              className="card connection"
+              aria-labelledby="connection-title"
+            >
+              <div className="card-heading">
+                <div>
+                  <h2 id="connection-title">Backend connection</h2>
+                  <p>
+                    {health === 'offline'
+                      ? 'Check FastAPI and the configured MongoDB connection.'
+                      : 'FastAPI checks MongoDB before reporting readiness.'}
+                  </p>
+                </div>
+                <button
+                  className="primary"
+                  disabled={health === 'checking'}
+                  onClick={() => {
+                    setHealth('checking')
+                    setChecks((count) => count + 1)
+                  }}
+                >
+                  Check connection
+                </button>
               </div>
-              <button
-                className="primary"
-                disabled={health === 'checking'}
-                onClick={() => {
-                  setHealth('checking')
-                  setChecks((count) => count + 1)
-                }}
-              >
-                Check connection
-              </button>
-            </div>
-            <div className="endpoint">
-              <div>
-                <span className="method">GET</span>
-                <code>/readyz</code>
+              <div className="endpoint">
+                <div>
+                  <span className="method">GET</span>
+                  <code>/readyz</code>
+                </div>
+                <a
+                  href={import.meta.env.API_DOCS_URL}
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  Open API docs ↗
+                </a>
               </div>
-              <a
-                href={import.meta.env.API_DOCS_URL}
-                target="_blank"
-                rel="noreferrer"
-              >
-                Open API docs ↗
-              </a>
-            </div>
-          </section>
+            </section>
+          </>
         ) : sources ? (
           <Sources />
         ) : sandbox ? (
