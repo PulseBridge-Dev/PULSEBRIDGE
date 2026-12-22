@@ -14,7 +14,7 @@ export type Incident = {
   attempts: Evidence[]
 }
 
-export function timelineLink(row: Evidence, run?: string) {
+export function timelineLink(row: Pick<Evidence, "event_id" | "delivery_id" | "attempt_id">, run?: string) {
   const query = new URLSearchParams()
   if (run) query.set('run', run)
   query.set('delivery', row.delivery_id)

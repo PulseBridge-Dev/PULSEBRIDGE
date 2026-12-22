@@ -83,3 +83,22 @@
   .evidence-link { align-items: flex-start; flex-direction: column; }
   .incident-meta { gap: 4px; }
 }
+
+.sandbox-status, .recovery-action {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.sandbox-status { color: var(--muted); }
+.recovery-action {
+  margin-top: 16px;
+  padding: 18px 20px;
+  background: var(--accent-wash);
+  border-radius: 16px;
+}
+.recovery-action p { flex: 1 1 36ch; color: var(--foreground); }
+.recovery-action button { max-width: 100%; }
