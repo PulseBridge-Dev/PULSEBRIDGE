@@ -194,6 +194,18 @@ class _FakeRecoveryDB:
         return getattr(self, name)
 
 
+def test_heartbeat_never_falls_back_to_another_project() -> None:
+    db = _FakeRecoveryDB()
+    asyncio.run(worker.record_heartbeat(db, "wrk_private", "other"))
+    app = create_app(mongo_db=db)  # type: ignore[arg-type]
+    with TestClient(app) as client:
+        for project in (None, "empty_project"):
+            app.state.project = project
+            response = client.get("/v1/worker/heartbeat")
+            assert response.status_code == 200
+            assert response.json() == {"status": "unknown", "worker_id": None, "last_heartbeat_at": None}
+
+
 def test_worker_heartbeat_creates_updates_and_survives_errors() -> None:
     db = _FakeRecoveryDB()
     t1 = datetime(2026, 12, 21, 12, 0, 0, tzinfo=timezone.utc)
@@ -210,7 +222,9 @@ def test_worker_heartbeat_creates_updates_and_survives_errors() -> None:
     assert len(db.worker_heartbeats.docs) == 1
     assert db.worker_heartbeats.docs[0]["last_heartbeat_at"] == t2
 
-    with TestClient(create_app(mongo_db=db)) as client:  # type: ignore[arg-type]
+    app = create_app(mongo_db=db)  # type: ignore[arg-type]
+    with TestClient(app) as client:
+        app.state.project = "proj_15"
         res = client.get("/v1/worker/heartbeat")
         assert res.status_code == 200
         body = res.json()

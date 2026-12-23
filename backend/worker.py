@@ -2,6 +2,7 @@
 import asyncio
 import http.client
 import logging
+from inspect import iscoroutinefunction
 import os
 import socket
 import ssl
@@ -108,10 +109,7 @@ async def process(database, project, cipher, hosts, transport=send):
     recovering = {"$eq": ["$status", "sending"]}
     attempt_id = "att_" + uuid4().hex
     job = await database.outbox.find_one_and_update(
-        {"project_id": project, "event_type": {"$in": ["delivery.requested", "delivery.replay_requested"]},
-         "$or": [{"status": "pending", "due_at": {"$lte": now}},
-                 {"status": "pending", "due_at": {"$exists": False}, "retries": {"$in": [None, 0]}},
-                 {"status": "sending", "lease_until": {"$lte": now}}]},
+        db.due_jobs_filter(project, now),
         [{"$set": {
             "status": "sending", "lease": token, "lease_until": now + timedelta(seconds=LEASE_SECONDS),
             "attempt_id": {"$cond": [recovering, {"$ifNull": ["$attempt_id", attempt_id]}, attempt_id]},
@@ -174,12 +172,9 @@ async def process(database, project, cipher, hosts, transport=send):
             started = monotonic()
             try:
                 sent = True
-                result = await asyncio.wait_for(
-                    asyncio.to_thread(
-                        transport, url, raw, delivery["operation_key"], event["_id"], hosts, job["attempt_id"],
-                    ),
-                    timeout=REQUEST_TIMEOUT,
-                )
+                args = (url, raw, delivery["operation_key"], event["_id"], hosts, job["attempt_id"])
+                call = transport(*args) if iscoroutinefunction(transport) else asyncio.to_thread(transport, *args)
+                result = await asyncio.wait_for(call, timeout=REQUEST_TIMEOUT)
                 code, retry_after = result if isinstance(result, tuple) else (result, None)
             finally:
                 latency_ms = round((monotonic() - started) * 1000)

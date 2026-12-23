@@ -112,10 +112,10 @@ npm.cmd run dev -- --host 127.0.0.1
 | Day | Rudranil builds | Debdut builds | Try it before finishing |
 | --- | --- | --- | --- |
 | 16 | Scenario picker and reset for the hosted sandbox | Fixture-only scenario endpoints, run scope, expiry and fixed receivers | Separate browser sessions see separate runs |
-| 17 | Incident evidence card and links back to the timeline | Group failed deliveries and expose redacted attempt evidence | A failure card jumps to the correct destination and explains the actual recorded outcome |
-| 18 | Project overview backed by sandbox metrics | Minimal health, delivery counts and oldest-job metrics | Dashboard counts match seeded records and show when data was refreshed |
-| 19 | Build and deploy the sandbox dashboard | Deploy sandbox FastAPI, worker and MongoDB Atlas database. Verify indexes and smoke-test. | Run one signed synthetic event through the hosted worker and inspect its result |
-| 20 | Publish the hosted sandbox link beside the static walkthrough | Add quotas, expiry cleanup, error logs and a sandbox pause control | Test a fresh browser, both recovery paths, and a controlled pause and resume |
+| [17](../README.md#inspect-an-incident) | Incident evidence card and links back to the timeline | Group failed deliveries and expose redacted attempt evidence | A failure card jumps to the correct destination and explains the actual recorded outcome |
+| [18](../README.md#read-delivery-metrics) | Project overview backed by sandbox metrics | Minimal health, delivery counts and oldest-job metrics | Dashboard counts match seeded records and show when data was refreshed |
+| [19](SANDBOX_RELEASE.md) | Build and deploy the sandbox dashboard | Deploy sandbox FastAPI, worker and MongoDB Atlas database. Verify indexes and smoke-test. | Run one signed synthetic event through the hosted worker and inspect its result |
+| [20](SANDBOX_RELEASE.md) | Publish the hosted sandbox link beside the static walkthrough | Add quotas, expiry cleanup, error logs and a sandbox pause control | Test a fresh browser, both recovery paths, and a controlled pause and resume |
 
 ## Week 5 · Add private workspaces
 
