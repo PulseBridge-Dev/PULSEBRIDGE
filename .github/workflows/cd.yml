@@ -7,18 +7,6 @@ on:
     types: [completed]
     branches: [codex/pulsebridge-sandbox, main]
 
-  # TEMPORARY TEST TRIGGER — remove before merging to main.
-  # Allows testing CI-gated GHCR image scanning, runtime verification, SBOM generation,
-  # and publishing on Debdoot without requiring cd.yml on the default branch and without deploying to Render.
-  push:
-    branches: [Debdoot]
-    paths:
-      - ".github/workflows/cd.yml"
-      - ".github/workflows/ci.yml"
-      - "Dockerfile"
-      - "backend/**"
-      - "frontend/**"
-
   workflow_dispatch:
     inputs:
       action:
@@ -127,45 +115,27 @@ jobs:
                 exit 0
                 ;;
             esac
+            branch_head=$(gh api "repos/${REPO}/git/ref/heads/${WR_BRANCH}" --jq '.object.sha')
+            if [ "$WR_SHA" != "$branch_head" ]; then
+              echo "Skipping stale workflow_run for $WR_SHA; branch '${WR_BRANCH}' HEAD is now '${branch_head}'."
+              exit 0
+            fi
             deploy_sha="$WR_SHA"
             should_publish="true"
             should_deploy="true"
-
-          elif [ "$EVENT_NAME" = "push" ]; then
-            if [ "$REF_NAME" != "Debdoot" ]; then
-              echo "Push CD test is restricted to branch Debdoot."
-              exit 0
-            fi
-            target_env="ghcr-only"
-            should_deploy="false"
-            deploy_sha="$PUSH_SHA"
-            echo "Waiting for .github/workflows/ci.yml to complete for commit $deploy_sha on Debdoot..."
-            for attempt in $(seq 1 36); do
-              ci_status=$(gh api "repos/${REPO}/actions/workflows/ci.yml/runs?head_sha=${deploy_sha}&event=push" \
-                --jq "[.workflow_runs[] | select(.head_repository.full_name == \"${REPO}\" and .head_branch == \"Debdoot\" and .head_sha == \"${deploy_sha}\")] | sort_by(.created_at) | last | \"\(.status):\(.conclusion // \"none\")\"" || true)
-              echo "Attempt ${attempt}/36: ci.yml state = ${ci_status:-pending}"
-              case "$ci_status" in
-                completed:success)
-                  should_publish="true"
-                  break
-                  ;;
-                completed:*)
-                  echo "::error::ci.yml failed for $deploy_sha ($ci_status). Aborting GHCR publish."
-                  exit 1
-                  ;;
-              esac
-              sleep 20
-            done
-            if [ "$should_publish" != "true" ]; then
-              echo "::error::Timed out waiting for ci.yml on $deploy_sha."
-              exit 1
-            fi
 
           elif [ "$EVENT_NAME" = "workflow_dispatch" ]; then
             case "$INPUT_ACTION" in
               ghcr-only)
                 target_env="ghcr-only"
-                approved_branch="Debdoot"
+                case "$REF_NAME" in
+                  Debdoot|codex/pulsebridge-sandbox|main)
+                    approved_branch="$REF_NAME"
+                    ;;
+                  *)
+                    approved_branch="Debdoot"
+                    ;;
+                esac
                 should_publish="true"
                 should_deploy="false"
                 ;;
@@ -473,6 +443,11 @@ jobs:
       - name: Verify image digest & trigger Render deploy
         id: render
         env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          EVENT_NAME: ${{ github.event_name }}
+          WR_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          DEPLOY_SHA: ${{ needs.eligibility.outputs.deploy_sha }}
           RENDER_API_KEY: ${{ secrets.RENDER_API_KEY }}
           RENDER_SERVICE_ID: ${{ secrets.RENDER_SERVICE_ID }}
           RENDER_CD_ENABLED: ${{ vars.RENDER_CD_ENABLED }}
@@ -506,6 +481,15 @@ jobs:
           if [ "${RENDER_IMAGE_DEPLOY_ENABLED:-false}" != "true" ]; then
             echo "::error::Current Render service uses runtime: docker (source rebuild), which cannot deploy immutable GHCR digest ${deployed_ref} or perform digest-based rollback. Migrate the Render service to image-based deployment and set RENDER_IMAGE_DEPLOY_ENABLED=true."
             exit 1
+          fi
+
+          if [ "$EVENT_NAME" = "workflow_run" ]; then
+            current_head=$(gh api "repos/${REPO}/git/ref/heads/${WR_BRANCH}" --jq '.object.sha')
+            if [ "$DEPLOY_SHA" != "$current_head" ]; then
+              echo "Skipping stale workflow_run deployment for ${DEPLOY_SHA}; branch '${WR_BRANCH}' HEAD is now '${current_head}'."
+              echo "deployed=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
           fi
 
           echo "Deploying immutable image digest ${deployed_ref} to Render service ${RENDER_SERVICE_ID}..."
