@@ -1,0 +1,602 @@
+name: PulseBridge CD
+
+# yamllint disable rule:line-length
+on:
+  workflow_run:
+    workflows: ["PulseBridge CI"]
+    types: [completed]
+    branches: [codex/pulsebridge-sandbox, main]
+
+  workflow_dispatch:
+    inputs:
+      action:
+        description: "CD action to execute"
+        type: choice
+        required: true
+        default: ghcr-only
+        options:
+          - ghcr-only
+          - deploy-sandbox
+          - deploy-production
+          - rollback-sandbox
+          - rollback-production
+      commit_sha:
+        description: "Full 40-char commit SHA (for ghcr-only or deploy; must belong to target branch with passing ci.yml)"
+        type: string
+        required: false
+        default: ""
+      image_digest:
+        description: "Immutable sha256:... GHCR digest from a previously deployed & verified release (for rollback)"
+        type: string
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: >-
+    cd-${{
+      (github.event_name == 'workflow_run' && github.event.workflow_run.head_branch == 'main') && 'production' ||
+      (github.event_name == 'workflow_run' && github.event.workflow_run.head_branch == 'codex/pulsebridge-sandbox') && 'sandbox' ||
+      (github.event_name == 'workflow_dispatch' && contains(inputs.action, 'production')) && 'production' ||
+      (github.event_name == 'workflow_dispatch' && contains(inputs.action, 'sandbox')) && 'sandbox' ||
+      format('ghcr-{0}', github.ref_name)
+    }}
+  cancel-in-progress: false
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAME: pulsebridge-dev/pulsebridge
+
+jobs:
+  eligibility:
+    name: Verify Eligibility & CI Gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read
+      deployments: read
+    outputs:
+      deploy_sha: ${{ steps.resolve.outputs.deploy_sha }}
+      target_env: ${{ steps.resolve.outputs.target_env }}
+      mode: ${{ steps.resolve.outputs.mode }}
+      should_publish: ${{ steps.resolve.outputs.should_publish }}
+      should_deploy: ${{ steps.resolve.outputs.should_deploy }}
+      rollback_digest: ${{ steps.resolve.outputs.rollback_digest }}
+
+    steps:
+      - name: Determine trigger mode and target
+        id: resolve
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          REPO: ${{ github.repository }}
+          REF_NAME: ${{ github.ref_name }}
+          PUSH_SHA: ${{ github.sha }}
+          WR_EVENT: ${{ github.event.workflow_run.event }}
+          WR_CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+          WR_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          WR_SHA: ${{ github.event.workflow_run.head_sha }}
+          WR_HEAD_REPO: ${{ github.event.workflow_run.head_repository.full_name }}
+          INPUT_ACTION: ${{ inputs.action }}
+          INPUT_SHA: ${{ inputs.commit_sha }}
+          INPUT_DIGEST: ${{ inputs.image_digest }}
+        run: |
+          set -euo pipefail
+
+          mode="build"
+          target_env=""
+          approved_branch=""
+          deploy_sha=""
+          rollback_digest=""
+          should_publish="false"
+          should_deploy="false"
+
+          if [ "$EVENT_NAME" = "workflow_run" ]; then
+            if [ "$WR_HEAD_REPO" != "$REPO" ] || [ "$WR_EVENT" != "push" ]; then
+              echo "Skipping untrusted or pull-request workflow_run (event=$WR_EVENT, head_repo=$WR_HEAD_REPO)."
+              exit 0
+            fi
+            if [ "$WR_CONCLUSION" != "success" ]; then
+              echo "Skipping workflow_run because PulseBridge CI conclusion is '$WR_CONCLUSION'."
+              exit 0
+            fi
+            case "$WR_BRANCH" in
+              codex/pulsebridge-sandbox)
+                target_env="sandbox"
+                ;;
+              main)
+                target_env="production"
+                ;;
+              *)
+                echo "Branch '$WR_BRANCH' is not approved for workflow_run CD."
+                exit 0
+                ;;
+            esac
+            branch_head=$(gh api "repos/${REPO}/git/ref/heads/${WR_BRANCH}" --jq '.object.sha')
+            if [ "$WR_SHA" != "$branch_head" ]; then
+              echo "Skipping stale workflow_run for $WR_SHA; branch '${WR_BRANCH}' HEAD is now '${branch_head}'."
+              exit 0
+            fi
+            deploy_sha="$WR_SHA"
+            should_publish="true"
+            should_deploy="true"
+
+          elif [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            case "$INPUT_ACTION" in
+              ghcr-only)
+                target_env="ghcr-only"
+                case "$REF_NAME" in
+                  Debdoot|codex/pulsebridge-sandbox|main)
+                    approved_branch="$REF_NAME"
+                    ;;
+                  *)
+                    approved_branch="Debdoot"
+                    ;;
+                esac
+                should_publish="true"
+                should_deploy="false"
+                ;;
+              deploy-sandbox)
+                target_env="sandbox"
+                approved_branch="codex/pulsebridge-sandbox"
+                should_publish="true"
+                should_deploy="true"
+                ;;
+              deploy-production)
+                target_env="production"
+                approved_branch="main"
+                should_publish="true"
+                should_deploy="true"
+                ;;
+              rollback-sandbox)
+                mode="rollback"
+                target_env="sandbox"
+                should_deploy="true"
+                ;;
+              rollback-production)
+                mode="rollback"
+                target_env="production"
+                should_deploy="true"
+                ;;
+              *)
+                echo "::error::Unsupported action '$INPUT_ACTION'."
+                exit 1
+                ;;
+            esac
+
+            if [ "$mode" = "rollback" ]; then
+              if [[ ! "$INPUT_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+                echo "::error::Rollback requires a valid immutable sha256:... image_digest."
+                exit 1
+              fi
+              # Verify this exact digest was previously deployed AND verified (status=success, even if later marked inactive)
+              matching_ids=$(gh api "repos/${REPO}/deployments?environment=${target_env}&per_page=100" \
+                --jq "[.[] | select(.payload.image_digest == \"${INPUT_DIGEST}\") | .id] | .[]")
+              if [ -z "$matching_ids" ]; then
+                echo "::error::Digest ${INPUT_DIGEST} has no recorded deployment for environment '${target_env}'."
+                exit 1
+              fi
+              verified_ok="false"
+              for dep_id in $matching_ids; do
+                has_success=$(gh api "repos/${REPO}/deployments/${dep_id}/statuses?per_page=100" \
+                  --jq 'any(.[]; .state == "success")')
+                if [ "$has_success" = "true" ]; then
+                  verified_ok="true"
+                  break
+                fi
+              done
+              if [ "$verified_ok" != "true" ]; then
+                echo "::error::No historically verified (state=success) deployment found for digest ${INPUT_DIGEST} in '${target_env}'."
+                exit 1
+              fi
+              rollback_digest="$INPUT_DIGEST"
+              deploy_sha="${PUSH_SHA}"
+            else
+              deploy_sha="${INPUT_SHA:-$PUSH_SHA}"
+              if [[ ! "$deploy_sha" =~ ^[0-9a-f]{40}$ ]]; then
+                echo "::error::commit_sha must be a full 40-character hexadecimal SHA."
+                exit 1
+              fi
+              # Verify commit belongs to the approved target branch (identical or behind branch HEAD)
+              compare_status=$(gh api "repos/${REPO}/compare/${approved_branch}...${deploy_sha}" --jq '.status // "unknown"' 2>/dev/null || echo "error")
+              if [ "$compare_status" != "identical" ] && [ "$compare_status" != "behind" ]; then
+                echo "::error::Commit $deploy_sha does not belong to approved branch '${approved_branch}' (compare status=${compare_status})."
+                exit 1
+              fi
+              # Verify commit has a passing ci.yml run from a trusted repo/branch/event
+              ci_ok=$(gh api "repos/${REPO}/actions/workflows/ci.yml/runs?head_sha=${deploy_sha}&status=completed" \
+                --jq "[.workflow_runs[] | select(.conclusion == \"success\" and .head_repository.full_name == \"${REPO}\" and .head_branch == \"${approved_branch}\" and .head_sha == \"${deploy_sha}\" and (.event == \"push\" or .event == \"workflow_dispatch\"))] | length")
+              if [ "${ci_ok:-0}" -lt 1 ]; then
+                echo "::error::Commit $deploy_sha has no passing trusted ci.yml run on branch '${approved_branch}'. Refusing to publish."
+                exit 1
+              fi
+            fi
+          fi
+
+          {
+            echo "deploy_sha=$deploy_sha"
+            echo "target_env=$target_env"
+            echo "mode=$mode"
+            echo "should_publish=$should_publish"
+            echo "should_deploy=$should_deploy"
+            echo "rollback_digest=$rollback_digest"
+          } >> "$GITHUB_OUTPUT"
+
+  build-and-publish:
+    name: Build, Scan, Runtime Verify, SBOM & Publish
+    runs-on: ubuntu-latest
+    needs: eligibility
+    if: needs.eligibility.outputs.should_publish == 'true' && needs.eligibility.outputs.mode == 'build'
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    outputs:
+      image_digest: ${{ steps.push.outputs.digest }}
+      image_ref: ${{ steps.push.outputs.image_ref }}
+
+    steps:
+      - name: Check out exact tested commit
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ needs.eligibility.outputs.deploy_sha }}
+          persist-credentials: false
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Generate mutable branch/env tags (digest is the immutable identifier)
+        id: meta
+        uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051 # v5.10.0
+        with:
+          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          tags: |
+            type=raw,value=${{ needs.eligibility.outputs.target_env }}-${{ needs.eligibility.outputs.deploy_sha }}
+            type=raw,value=${{ needs.eligibility.outputs.target_env }},enable=${{ needs.eligibility.outputs.target_env != 'ghcr-only' }}
+
+      # Do not restore external GHA caches in privileged CD publish jobs to prevent cache poisoning.
+      - name: Build single image locally for scanning, runtime test, and SBOM
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          context: .
+          file: ./Dockerfile
+          load: true
+          push: false
+          no-cache: true
+          tags: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:scan-${{ needs.eligibility.outputs.deploy_sha }}
+          labels: ${{ steps.meta.outputs.labels }}
+
+      - name: Trivy full report (log unfixed CRITICAL and all HIGH vulnerabilities)
+        uses: aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1 # 0.35.0
+        with:
+          image-ref: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:scan-${{ needs.eligibility.outputs.deploy_sha }}
+          format: table
+          exit-code: "0"
+          ignore-unfixed: false
+          severity: CRITICAL,HIGH
+
+      - name: Trivy gate (fail on fixed CRITICAL vulnerabilities)
+        uses: aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1 # 0.35.0
+        with:
+          image-ref: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:scan-${{ needs.eligibility.outputs.deploy_sha }}
+          format: table
+          exit-code: "1"
+          ignore-unfixed: true
+          severity: CRITICAL
+
+      - name: Verify exact scanned image passes runtime health, readiness & frontend checks
+        env:
+          SCAN_IMAGE: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:scan-${{ needs.eligibility.outputs.deploy_sha }}
+        run: |
+          set -euo pipefail
+          NET_NAME="cd-verify-${GITHUB_RUN_ID}"
+          MONGO_NAME="cd-mongo-${GITHUB_RUN_ID}"
+          APP_NAME="cd-app-${GITHUB_RUN_ID}"
+
+          cleanup() {
+            docker rm -f "$APP_NAME" "$MONGO_NAME" >/dev/null 2>&1 || true
+            docker network rm "$NET_NAME" >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+
+          SECRET=$(openssl rand -hex 32)
+          ADMIN_TOKEN=$(openssl rand -hex 32)
+          echo "::add-mask::$SECRET"
+          echo "::add-mask::$ADMIN_TOKEN"
+
+          docker network create "$NET_NAME" >/dev/null
+          docker run -d --name "$MONGO_NAME" --network "$NET_NAME" mongo:8.0 --replSet demo --bind_ip_all >/dev/null
+
+          primary_ready="false"
+          for _ in $(seq 1 30); do
+            if docker exec "$MONGO_NAME" mongosh --quiet --eval "try { if (db.hello().isWritablePrimary) { quit(0) } else { rs.initiate({_id:'demo',members:[{_id:0,host:'${MONGO_NAME}:27017'}]}); quit(1) } } catch (e) { quit(1) }" >/dev/null 2>&1; then
+              primary_ready="true"
+              break
+            fi
+            sleep 2
+          done
+          if [ "$primary_ready" != "true" ]; then
+            docker logs "$MONGO_NAME" || true
+            echo "::error::Disposable MongoDB replica set did not become a writable primary."
+            exit 1
+          fi
+
+          docker run -d --name "$APP_NAME" --network "$NET_NAME" -p 127.0.0.1:18030:8000 \
+            -e "PB_SANDBOX_MONGODB_URI=mongodb://${MONGO_NAME}:27017/?replicaSet=demo" \
+            -e "PB_SANDBOX_SECRET=${SECRET}" \
+            -e "PB_SANDBOX_ADMIN_TOKEN=${ADMIN_TOKEN}" \
+            "$SCAN_IMAGE" >/dev/null
+
+          ready="false"
+          for _ in $(seq 1 30); do
+            if curl --fail --silent --connect-timeout 5 --max-time 10 http://127.0.0.1:18030/api/health >/dev/null && \
+               curl --fail --silent --connect-timeout 5 --max-time 10 http://127.0.0.1:18030/api/readyz >/dev/null && \
+               curl --fail --silent --connect-timeout 5 --max-time 10 http://127.0.0.1:18030/ -o /dev/null; then
+              ready="true"
+              break
+            fi
+            sleep 2
+          done
+
+          if [ "$ready" != "true" ]; then
+            docker logs "$APP_NAME" || true
+            echo "::error::Exact image ${SCAN_IMAGE} failed pre-publish runtime checks."
+            exit 1
+          fi
+          echo "Pre-publish runtime health, readiness, and frontend checks passed for ${SCAN_IMAGE}."
+
+      - name: Generate CycloneDX SBOM from scanned image
+        uses: anchore/sbom-action@43a17d6e7add2b5535efe4dcae9952337c479a93 # v0.20.11
+        with:
+          image: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:scan-${{ needs.eligibility.outputs.deploy_sha }}
+          format: cyclonedx-json
+          output-file: sbom-${{ needs.eligibility.outputs.deploy_sha }}.cdx.json
+          upload-artifact: false
+
+      - name: Upload CycloneDX SBOM artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: sbom-${{ needs.eligibility.outputs.deploy_sha }}
+          path: sbom-${{ needs.eligibility.outputs.deploy_sha }}.cdx.json
+          retention-days: 30
+
+      - name: Push exact scanned image to GHCR and record immutable digest
+        id: push
+        env:
+          SCAN_TAG: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:scan-${{ needs.eligibility.outputs.deploy_sha }}
+          META_TAGS: ${{ steps.meta.outputs.tags }}
+        run: |
+          set -euo pipefail
+          primary_tag=""
+          while IFS= read -r tag; do
+            [ -z "$tag" ] && continue
+            docker tag "$SCAN_TAG" "$tag"
+            docker push "$tag"
+            if [ -z "$primary_tag" ]; then
+              primary_tag="$tag"
+            fi
+          done <<< "$META_TAGS"
+
+          repo_digest=$(docker inspect --format='{{index .RepoDigests 0}}' "$primary_tag")
+          digest="${repo_digest##*@}"
+          if [[ ! "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::Failed to extract valid sha256 digest from '$repo_digest'."
+            exit 1
+          fi
+          image_ref="${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}@${digest}"
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          echo "image_ref=$image_ref" >> "$GITHUB_OUTPUT"
+          {
+            echo "### Published GHCR Image"
+            echo "- Commit: \`${{ needs.eligibility.outputs.deploy_sha }}\`"
+            echo "- Immutable Digest: \`${digest}\`"
+            echo "- Immutable Reference: \`${image_ref}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Attest build provenance for immutable digest
+        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2.4.0
+        with:
+          subject-name: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: true
+
+  deploy:
+    name: Deploy to Render (${{ needs.eligibility.outputs.target_env }})
+    runs-on: ubuntu-latest
+    needs: [eligibility, build-and-publish]
+    if: |
+      always() &&
+      needs.eligibility.outputs.should_deploy == 'true' &&
+      needs.eligibility.outputs.target_env != 'ghcr-only' &&
+      (needs.eligibility.outputs.mode == 'rollback' || needs.build-and-publish.result == 'success')
+    environment: ${{ needs.eligibility.outputs.target_env }}
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: read
+    outputs:
+      deployed: ${{ steps.render.outputs.deployed }}
+      deployed_digest: ${{ steps.render.outputs.deployed_digest }}
+      deployed_ref: ${{ steps.render.outputs.deployed_ref }}
+
+    steps:
+      - name: Log in to GHCR to verify image digest
+        if: needs.eligibility.outputs.mode == 'rollback' && vars.RENDER_CD_ENABLED == 'true' && vars.RENDER_IMAGE_DEPLOY_ENABLED == 'true'
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Verify image digest & trigger Render deploy
+        id: render
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          EVENT_NAME: ${{ github.event_name }}
+          WR_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          DEPLOY_SHA: ${{ needs.eligibility.outputs.deploy_sha }}
+          RENDER_API_KEY: ${{ secrets.RENDER_API_KEY }}
+          RENDER_SERVICE_ID: ${{ secrets.RENDER_SERVICE_ID }}
+          RENDER_CD_ENABLED: ${{ vars.RENDER_CD_ENABLED }}
+          RENDER_IMAGE_DEPLOY_ENABLED: ${{ vars.RENDER_IMAGE_DEPLOY_ENABLED }}
+          TARGET_ENV: ${{ needs.eligibility.outputs.target_env }}
+          MODE: ${{ needs.eligibility.outputs.mode }}
+          BUILD_DIGEST: ${{ needs.build-and-publish.outputs.image_digest }}
+          ROLLBACK_DIGEST: ${{ needs.eligibility.outputs.rollback_digest }}
+        run: |
+          set -euo pipefail
+
+          if [ "${RENDER_CD_ENABLED:-false}" != "true" ]; then
+            echo "RENDER_CD_ENABLED is not 'true' for environment '${TARGET_ENV}'; skipping Render deployment."
+            echo "deployed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if [ -z "${RENDER_API_KEY:-}" ] || [ -z "${RENDER_SERVICE_ID:-}" ]; then
+            echo "::error::RENDER_API_KEY and RENDER_SERVICE_ID must be configured in the GitHub Environment."
+            exit 1
+          fi
+
+          target_digest="${BUILD_DIGEST}"
+          if [ "$MODE" = "rollback" ]; then
+            target_digest="${ROLLBACK_DIGEST}"
+            echo "Verifying rollback digest exists in GHCR: ${target_digest}"
+            docker buildx imagetools inspect "${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}@${target_digest}" >/dev/null
+          fi
+          deployed_ref="${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}@${target_digest}"
+
+          if [ "${RENDER_IMAGE_DEPLOY_ENABLED:-false}" != "true" ]; then
+            echo "::error::Current Render service uses runtime: docker (source rebuild), which cannot deploy immutable GHCR digest ${deployed_ref} or perform digest-based rollback. Migrate the Render service to image-based deployment and set RENDER_IMAGE_DEPLOY_ENABLED=true."
+            exit 1
+          fi
+
+          if [ "$EVENT_NAME" = "workflow_run" ]; then
+            current_head=$(gh api "repos/${REPO}/git/ref/heads/${WR_BRANCH}" --jq '.object.sha')
+            if [ "$DEPLOY_SHA" != "$current_head" ]; then
+              echo "Skipping stale workflow_run deployment for ${DEPLOY_SHA}; branch '${WR_BRANCH}' HEAD is now '${current_head}'."
+              echo "deployed=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+
+          echo "Deploying immutable image digest ${deployed_ref} to Render service ${RENDER_SERVICE_ID}..."
+          response=$(curl --silent --show-error --fail-with-body \
+            --connect-timeout 10 --max-time 30 \
+            --request POST "https://api.render.com/v1/services/${RENDER_SERVICE_ID}/deploys" \
+            --header "Authorization: Bearer ${RENDER_API_KEY}" \
+            --header "Content-Type: application/json" \
+            --data "{\"imageUrl\":\"${deployed_ref}\"}")
+
+          deploy_id=$(echo "$response" | jq -r '.id // empty')
+          if [ -z "$deploy_id" ]; then
+            echo "::error::Render API did not return a deploy ID."
+            exit 1
+          fi
+
+          for attempt in $(seq 1 40); do
+            deploy_json=$(curl --silent --show-error --fail \
+              --connect-timeout 10 --max-time 30 \
+              --header "Authorization: Bearer ${RENDER_API_KEY}" \
+              "https://api.render.com/v1/services/${RENDER_SERVICE_ID}/deploys/${deploy_id}")
+            status=$(echo "$deploy_json" | jq -r '.status // "unknown"')
+            echo "Render deploy ${deploy_id} attempt ${attempt}/40: ${status}"
+            case "$status" in
+              live)
+                live_sha=$(echo "$deploy_json" | jq -r '.image.sha // empty')
+                if [ "$live_sha" != "$target_digest" ]; then
+                  echo "::error::Render deploy ${deploy_id} went live with digest '${live_sha}' instead of expected '${target_digest}'."
+                  exit 1
+                fi
+                echo "deployed=true" >> "$GITHUB_OUTPUT"
+                echo "deployed_digest=$target_digest" >> "$GITHUB_OUTPUT"
+                echo "deployed_ref=$deployed_ref" >> "$GITHUB_OUTPUT"
+                exit 0
+                ;;
+              build_failed|update_failed|canceled|deactivated)
+                echo "::error::Render deploy ${deploy_id} failed with status '${status}'."
+                exit 1
+                ;;
+            esac
+            sleep 15
+          done
+
+          echo "::error::Timed out waiting for Render deploy ${deploy_id} to become live."
+          exit 1
+
+  verify:
+    name: Verify Deployed Health & Record Deployment
+    runs-on: ubuntu-latest
+    needs: [eligibility, deploy]
+    if: needs.deploy.result == 'success' && needs.deploy.outputs.deployed == 'true'
+    environment: ${{ needs.eligibility.outputs.target_env }}
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      deployments: write
+
+    steps:
+      - name: Probe /api/health, /api/readyz, and frontend root
+        env:
+          APP_URL: ${{ vars.APP_URL }}
+        run: |
+          set -euo pipefail
+          if [ -z "${APP_URL:-}" ]; then
+            echo "::error::APP_URL variable is required in the GitHub Environment."
+            exit 1
+          fi
+          base="${APP_URL%/}"
+          for attempt in $(seq 1 12); do
+            if curl --fail --silent --show-error --connect-timeout 10 --max-time 20 "${base}/api/health" >/dev/null && \
+               curl --fail --silent --show-error --connect-timeout 10 --max-time 20 "${base}/api/readyz" >/dev/null && \
+               curl --fail --silent --show-error --connect-timeout 10 --max-time 20 "${base}/" -o /dev/null; then
+              echo "Health, readiness, and frontend checks passed for ${base} (${{ needs.deploy.outputs.deployed_ref }})."
+              exit 0
+            fi
+            echo "Verification attempt ${attempt}/12 failed; retrying in 10s..."
+            sleep 10
+          done
+          echo "::error::Post-deployment verification failed for ${base}."
+          exit 1
+
+      - name: Record verified deployment digest for rollback eligibility
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          TARGET_ENV: ${{ needs.eligibility.outputs.target_env }}
+          DEPLOY_SHA: ${{ needs.eligibility.outputs.deploy_sha }}
+          DEPLOYED_DIGEST: ${{ needs.deploy.outputs.deployed_digest }}
+          APP_URL: ${{ vars.APP_URL }}
+        run: |
+          set -euo pipefail
+          dep_id=$(gh api "repos/${REPO}/deployments" --method POST \
+            --input - <<EOF | jq -r '.id'
+          {
+            "ref": "${DEPLOY_SHA}",
+            "environment": "${TARGET_ENV}",
+            "auto_merge": false,
+            "required_contexts": [],
+            "description": "Verified PulseBridge digest ${DEPLOYED_DIGEST}",
+            "payload": {
+              "image_digest": "${DEPLOYED_DIGEST}"
+            }
+          }
+          EOF
+          )
+          gh api "repos/${REPO}/deployments/${dep_id}/statuses" --method POST \
+            -f state="success" \
+            -f environment_url="${APP_URL}" \
+            -f description="Health, readiness, and frontend verified for ${DEPLOYED_DIGEST}" >/dev/null
+          echo "Recorded verified deployment ${dep_id} for ${TARGET_ENV} (${DEPLOYED_DIGEST})."
