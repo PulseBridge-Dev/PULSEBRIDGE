@@ -23,12 +23,12 @@ Actual repository branches: `main`, `Debdoot`, `Development`, `rajAi`, `codex/pu
 
 | Branch | CI (`ci.yml`) | CD (`cd.yml`) Target | Render Deploy | Notes |
 | --- | --- | --- | --- | --- |
-| `Debdoot` | Yes | `ghcr-only` (temporary `push` test) | No | Polls `PulseBridge CI` for `github.sha` before publishing to GHCR. Remove temporary `push` trigger before merging to `main`. |
+| `Debdoot` | Yes | `ghcr-only` (`workflow_dispatch`) | No | Manual `ghcr-only` publishing via `workflow_dispatch` (temporary `push` trigger removed). |
 | `Development`, `rajAi` | Yes | None | No | Development branches run CI only. |
-| `codex/pulsebridge-sandbox` | Yes | `sandbox` (`workflow_run`) | Gated (`RENDER_CD_ENABLED=true`) | Sandbox environment. |
-| `main` | Yes | `production` (`workflow_run`) | Gated (`RENDER_CD_ENABLED=true`) | Production environment; requires GitHub Environment protection & explicit opt-in. |
+| `codex/pulsebridge-sandbox` | Yes | `sandbox` (`workflow_run`, `workflow_dispatch`) | Gated (`RENDER_CD_ENABLED=true`) | Sandbox environment. |
+| `main` | Yes | `production` (`workflow_run`, `workflow_dispatch`) | Gated (`RENDER_CD_ENABLED=true`) | Production environment; requires GitHub Environment protection & explicit opt-in. |
 
-> **Important GitHub Actions Rule:** `workflow_dispatch` and `workflow_run` triggers only become active once `.github/workflows/cd.yml` exists on the repository's default branch (`main`). That is why `cd.yml` includes a temporary `push` trigger scoped to `Debdoot` (gated by polling `PulseBridge CI` for `github.sha`) for pre-merge GHCR testing without touching `main` or Render.
+> **Note:** Automatic `workflow_run` CD runs verify that `workflow_run.head_sha` matches the current branch HEAD (`git/ref/heads/<branch>`) so stale CI runs cannot overwrite newer releases.
 
 ---
 
