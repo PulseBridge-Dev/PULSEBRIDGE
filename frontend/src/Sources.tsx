@@ -51,6 +51,9 @@ export function Sources() {
   const [data, setData] = useState<Workspace>()
   const [failed, setFailed] = useState(false)
   const [refresh, setRefresh] = useState(0)
+  const [pages, setPages] = useState([''])
+  const [next, setNext] = useState('')
+  const [loading, setLoading] = useState(false)
   const [editing, setEditing] = useState(false)
   const [targets, setTargets] = useState([0])
   const [error, setError] = useState('')
@@ -61,16 +64,22 @@ export function Sources() {
   useEffect(() => {
     const controller = new AbortController()
     setFailed(false)
-    api('/v1/sources', { signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]) })
+    setLoading(true)
+    const query = new URLSearchParams({ limit: '8' })
+    if (pages.length > 1) query.set('after', pages[pages.length - 1])
+    api('/v1/sources?' + query, { signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]) })
       .then(async response => {
         if (!response.ok) throw Error()
         const result = await response.json()
         if (!Array.isArray(result.sources)) throw Error()
-        if (!controller.signal.aborted) setData(result)
+        if (controller.signal.aborted) return
+        setData(result)
+        setNext(response.headers.get('X-Next-Cursor') ?? '')
       })
       .catch(() => { if (!controller.signal.aborted) setFailed(true) })
+      .finally(() => { if (!controller.signal.aborted) setLoading(false) })
     return () => controller.abort()
-  }, [refresh])
+  }, [refresh, pages])
 
   async function save(body?: object) {
     if (busy) return
@@ -98,6 +107,7 @@ export function Sources() {
       setEditing(false)
       setRotate('')
       setTargets([0])
+      if (body) setPages([''])
       setRefresh(n => n + 1)
     } catch {
       setError('Confirmation unavailable. Refresh the list before retrying. Rotate the key if it was lost.')
@@ -201,6 +211,11 @@ export function Sources() {
           </article>
         ))}
       </div>
+      {(next || pages.length > 1) && !rotate && !editing && <div className="source-buttons" role="group" aria-label="Source pages">
+        <button className="cta" disabled={loading || pages.length === 1} onClick={() => setPages(pages.slice(0, -1))}>Previous</button>
+        <span aria-live="polite">{loading ? 'Loading…' : 'Page ' + pages.length}</span>
+        <button className="cta" disabled={loading || !next} onClick={() => setPages([...pages, next])}>Next</button>
+      </div>}
     </section>
   )
 }

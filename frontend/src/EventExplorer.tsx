@@ -259,8 +259,9 @@ const eventFilters = Object.keys(deliveryStatusLabels) as DeliveryStatus[]
 const statusPriority: DeliveryStatus[] = [
   'outcome_unknown', 'rejected', 'replay_queued', 'pending', 'queued', 'delivered',
 ]
-function eventListPath(status: DeliveryStatus | '', cursor: string) {
+function eventListPath(status: DeliveryStatus | '', cursor: string, search: string) {
   const params = new URLSearchParams({ limit: '6' })
+  if (search) params.set('q', search)
   const { since, until } = eventWindow()
   if (since && until) {
     params.set('since', since)
@@ -293,7 +294,8 @@ function useEventListPosition() {
   const [selectedId, setSelectedId] = useState('')
   const [status, setStatus] = useState<DeliveryStatus | ''>(() => eventWindow().filter)
   const [cursors, setCursors] = useState([''])
-  return { selectedId, setSelectedId, status, setStatus, cursors, setCursors }
+  const [search, setSearch] = useState('')
+  return { selectedId, setSelectedId, status, setStatus, cursors, setCursors, search, setSearch }
 }
 
 export function EventExplorer({ eventId }: { eventId?: string }) {
@@ -312,6 +314,8 @@ function EventResults({ eventId, position }: {
   position: ReturnType<typeof useEventListPosition>
 }) {
   const { selectedId, setSelectedId, status, setStatus, cursors, setCursors } = position
+  const { search, setSearch } = position
+  const [draft, setDraft] = useState(search)
   const standalone = eventId !== undefined
   const [revision, setRevision] = useState(0)
   const [missing, setMissing] = useState(false)
@@ -323,6 +327,18 @@ function EventResults({ eventId, position }: {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState(false)
   const [nextCursor, setNextCursor] = useState('')
+  useEffect(() => {
+    const query = draft.trim()
+    if (standalone || query === search) return
+    const timer = window.setTimeout(() => {
+      setSelectedId('')
+      setCursors([''])
+      setNextCursor('')
+      setLoading(true)
+      setSearch(query)
+    }, query ? 300 : 0)
+    return () => window.clearTimeout(timer)
+  }, [draft, search, standalone, setCursors, setSearch, setSelectedId])
   const page = cursors.length
   const cursor = cursors[page - 1]
   const detailsRef = useRef<HTMLDivElement>(null)
@@ -363,7 +379,7 @@ function EventResults({ eventId, position }: {
           setMissing(true)
           return
         }
-        const path = standalone ? '/v1/events/' + eventId : eventListPath(status, cursor)
+        const path = standalone ? '/v1/events/' + eventId : eventListPath(status, cursor, search)
         const response = await api(path, {
           signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]),
         })
@@ -426,7 +442,7 @@ function EventResults({ eventId, position }: {
       controller.abort()
       previewRequest.current?.abort()
     }
-  }, [cursors, status, eventId, standalone, revision])
+  }, [cursors, status, search, eventId, standalone, revision])
 
   function refreshResults() {
     setLoading(true)
@@ -627,6 +643,11 @@ function EventResults({ eventId, position }: {
     </div>
   ) : (
     <div className="event-toolbar">
+      <label className="event-search">
+        Search events
+        <input type="search" placeholder="Event ID, type or source" maxLength={80} value={draft}
+          onChange={event => setDraft(event.target.value)} />
+      </label>
       {since && until && (
         <p className="range-note">
           {new Date(since).toUTCString()} – {new Date(until).toUTCString()} · <a href="#events">Clear time range</a>
@@ -704,11 +725,11 @@ function EventResults({ eventId, position }: {
               <h2>No older events</h2>
               <p>Delivery statuses may have changed. Choose Newer or Latest to return.</p>
             </>
-          ) : status ? (
+          ) : status || search ? (
             <>
               <h2>No matching events</h2>
-              <p>No deliveries currently have the status “{deliveryStatusLabels[status]}”.</p>
-              <button className="cta" onClick={() => navigate([''], '')}>Clear filter</button>
+              <p>Try another event ID, source or delivery status.</p>
+              <button className="cta" onClick={() => { setDraft(''); setSearch(''); navigate([''], '') }}>Clear filters</button>
             </>
           ) : (
             <>

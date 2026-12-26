@@ -13,7 +13,7 @@ const ranges = ['1h', '24h', '7d']
 const statuses: DeliveryStatus[] = ['delivered', 'rejected', 'outcome_unknown', 'pending', 'queued', 'replay_queued']
 const workerLabels = { unknown: 'No heartbeat', running: 'Running', stale: 'Heartbeat stale', stopped: 'Stopped' }
 
-async function loadSnapshot(sandbox: boolean, range: string, signal: AbortSignal): Promise<Snapshot | null> {
+async function loadSnapshot(sandbox: boolean, range: string, signal: AbortSignal, fresh: boolean): Promise<Snapshot | null> {
   if (sandbox) {
     const { sessionToken, runId } = loadSandboxState(window.localStorage)
     if (!sessionToken || !runId) return null
@@ -26,7 +26,7 @@ async function loadSnapshot(sandbox: boolean, range: string, signal: AbortSignal
     if (run.run_id !== runId) throw Error()
     return { data: run.metrics, run }
   }
-  const response = await api('/v1/metrics?window=' + range, { signal })
+  const response = await api('/v1/metrics?window=' + range + (fresh ? '&fresh=true' : ''), { signal })
   if (!response.ok) throw Error()
   const data: Metrics | null = await response.json()
   return data && { data }
@@ -97,7 +97,7 @@ function DeliveryReport({ data, run }: Snapshot) {
         </details>
       ) : <p>No events in this period. <a href="#sources">Check sources →</a></p>}
       {run ? <IncidentCards confirmed={run.receipt_confirmed} groups={run.incidents} run={run.run_id} />
-        : data.since && <ProjectIncidents since={data.since} until={data.refreshed_at} />}
+        : data.since && <ProjectIncidents key={data.refreshed_at} since={data.since} until={data.refreshed_at} />}
     </>
   )
 }
@@ -115,7 +115,7 @@ export function OverviewMetrics({ sandbox, range, onRefresh }: {
       if (busy || document.hidden) return
       busy = true
       try {
-        const next = await loadSnapshot(sandbox, range, AbortSignal.any([controller.signal, AbortSignal.timeout(12000)]))
+        const next = await loadSnapshot(sandbox, range, AbortSignal.any([controller.signal, AbortSignal.timeout(12000)]), revision > 0)
         if (controller.signal.aborted) return
         setSnapshot(next)
         setState('ready')

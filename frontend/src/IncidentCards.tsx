@@ -67,19 +67,22 @@ export function ProjectIncidents({ since, until }: { since: string; until: strin
   const [groups, setGroups] = useState<Incident[]>([])
   const [state, setState] = useState<'loading' | 'error' | 'ready'>('loading')
   const [revision, refresh] = useState(0)
-  const [limit, setLimit] = useState(5)
+  const [offset, setOffset] = useState(0)
+  const [next, setNext] = useState(0)
   useEffect(() => {
     const controller = new AbortController()
     async function load() {
       setState('loading')
       try {
-        const res = await api('/v1/incidents?' + new URLSearchParams({ since, until }), {
+        const query = new URLSearchParams({ since, until, limit: '5', offset: String(offset) })
+        const res = await api('/v1/incidents?' + query, {
           signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]),
         })
         if (!res.ok) throw Error()
         const data: Incident[] = await res.json()
         if (controller.signal.aborted) return
         setGroups(data)
+        setNext(Number(res.headers.get('X-Next-Cursor')))
         setState('ready')
       } catch {
         if (!controller.signal.aborted) setState('error')
@@ -87,20 +90,24 @@ export function ProjectIncidents({ since, until }: { since: string; until: strin
     }
     void load()
     return () => controller.abort()
-  }, [revision, since, until])
+  }, [revision, since, until, offset])
 
   return (
     <section className="project-incidents" aria-labelledby="incidents-heading">
       <header>
         <h2 id="incidents-heading">Recent incidents</h2>
-        <button className="cta" onClick={() => refresh(v => v + 1)} disabled={state === 'loading'}>Refresh incidents</button>
+        <button className="cta" onClick={() => { setOffset(0); refresh(v => v + 1) }} disabled={state === 'loading'}>Refresh incidents</button>
       </header>
       <p>Open failures for this period among the 200 most recently updated deliveries. Each group covers five minutes.</p>
       {state === 'error' && <p role="alert">Couldn’t refresh incidents. {groups.length ? 'Showing previous results.' : 'Check the connection and try again.'}</p>}
       {state === 'loading' && <p role="status">Checking delivery results…</p>}
       {state === 'ready' && !groups.length && <p className="incident-empty">No open incidents here. <a href="#sandbox">Try a sandbox scenario →</a></p>}
-      <IncidentCards groups={groups.slice(0, limit)} />
-      {groups.length > limit && <button className="cta" onClick={() => setLimit(n => n + 5)}>Show more incidents</button>}
+      <IncidentCards groups={groups} />
+      {(offset > 0 || next > 0) && <div className="actions" role="group" aria-label="Incident pages">
+        <button className="cta" disabled={!offset || state === 'loading'} onClick={() => setOffset(offset - 5)}>Newer</button>
+        <span>Page {1 + offset / 5}</span>
+        <button className="cta" disabled={!next || state !== 'ready'} onClick={() => setOffset(next)}>Older</button>
+      </div>}
     </section>
   )
 }
