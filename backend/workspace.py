@@ -1,6 +1,8 @@
 """Single-project workspace. No automatic selection of another tenant's records."""
+import hashlib
 import json
 import os
+import re
 from base64 import b64decode, urlsafe_b64encode
 from datetime import datetime, timezone
 
@@ -9,12 +11,14 @@ from pymongo.errors import PyMongoError
 
 if __package__:
     from . import schemas
-    from .metrics import Metrics, Window, project_metrics
+    from .metrics import Metrics, Window
+    from .performance import overview
     from .incidents import Incident, group_incidents
     from .intake import IDENTIFIER
 else:
     import schemas
-    from metrics import Metrics, Window, project_metrics
+    from metrics import Metrics, Window
+    from performance import overview
     from incidents import Incident, group_incidents
     from intake import IDENTIFIER
 
@@ -43,7 +47,9 @@ async def ready(request: Request):
 
 
 @router.get("/v1/sources")
-async def sources(request: Request):
+async def sources(request: Request, response: Response,
+                  after: str | None = Query(None, min_length=1, max_length=256),
+                  limit: int = Query(50, ge=1, le=100)):
     db = database(request)
     project = request.app.state.project
     if not project:
@@ -51,8 +57,13 @@ async def sources(request: Request):
         return {"project": None, "sources": []}
     # Join in MongoDB so adding sources does not add client round trips.
     # Constrain both sides of the join and keep credentials out of the result.
+    match = {"project_id": project}
+    if after:
+        match["_id"] = {"$gt": after}
     pipeline = [
-        {"$match": {"project_id": project}},
+        {"$match": match},
+        {"$sort": {"_id": 1}},
+        {"$limit": limit + 1},
         {"$lookup": {
             "from": "endpoints",
             "localField": "endpoint_ids",
@@ -78,6 +89,9 @@ async def sources(request: Request):
             "configured": source_id in request.app.state.sources and source.get("status") == "active",
             "destinations": source["destinations"],
         })
+    if len(records) > limit:
+        records.pop()
+        response.headers["X-Next-Cursor"] = records[-1]["id"]
     info = await db.projects.find_one({"_id": project}, {"name": 1})
     return {"project": project, "project_name": (info or {}).get("name"), "sources": records}
 
@@ -143,6 +157,7 @@ async def recent_events(
     since: datetime | None = None,
     until: datetime | None = None,
     cursor: str | None = Query(None, max_length=768),
+    q: str = Query("", max_length=80, pattern=r"^[^\x00-\x1f]*$"),
     limit: int = Query(50, ge=1, le=100),
 ):
     db = database(request)
@@ -152,12 +167,17 @@ async def recent_events(
         raise HTTPException(403)
     period = event_period(since, until)
     scope = f"{project}/{since.isoformat()}/{until.isoformat()}" if since and until else project
+    search = q.strip()
+    if search:
+        # Keep cursors bounded even for escaped Unicode search terms.
+        scope = hashlib.sha256(json.dumps([scope, search]).encode()).hexdigest()
     boundary = cursor_boundary(cursor, scope, status) if cursor is not None else None
     if not project:
         await db.command("ping")
         return []
 
-    events = await read_events(db, project, limit + 1, boundary=boundary, status=status, period=period)
+    events = await read_events(db, project, limit + 1, boundary=boundary, status=status,
+                               period=period, search=search)
     if len(events) > limit:
         events.pop()
         response.headers["X-Next-Cursor"] = next_cursor(scope, status, events[-1])
@@ -205,7 +225,7 @@ ATTEMPT_EVIDENCE = {
 
 
 async def read_events(
-    db, project: str, count: int, *, event_id: str | None = None,
+    db, project: str, count: int, *, event_id: str | None = None, search: str = "",
     period: dict | None = None, boundary: list[dict] | None = None, status: schemas.DeliveryStatus | None = None,
 ) -> list[dict]:
     """Apply the same project scope, field allowlist and UTC conversion to both reads."""
@@ -216,6 +236,12 @@ async def read_events(
         match["event_id"] = event_id
     if boundary is not None:
         match["$or"] = boundary
+    if search:
+        literal = {"$regex": re.escape(search), "$options": "i"}
+        match["$and"] = [{"$or": [
+            {field: literal} for field in ("event_id", "external_event_id", "event_type",
+                                           "source_id", "source_name")
+        ]}]
     pipeline = [{"$match": match}]
     if event_id is None:
         pipeline.append({"$sort": {"created_at": -1, "event_id": -1}})
@@ -275,6 +301,7 @@ async def read_events(
 async def recent_incidents(
     request: Request, response: Response, project_id: str | None = None,
     since: datetime | None = None, until: datetime | None = None,
+    offset: int = Query(0, ge=0, le=200), limit: int = Query(50, ge=1, le=100),
 ):
     """Group unresolved attempts in the last 200 updated deliveries for this workspace."""
     project = request.app.state.project
@@ -306,7 +333,11 @@ async def recent_incidents(
     ]
     try:
         async with await db.deliveries.aggregate(pipeline, maxTimeMS=10000) as cursor:
-            return group_incidents(await cursor.to_list(length=200))
+            # Group before slicing so evidence for one incident stays together.
+            groups = group_incidents(await cursor.to_list(length=200))
+            if offset + limit < len(groups):
+                response.headers["X-Next-Cursor"] = str(offset + limit)
+            return groups[offset:offset + limit]
     except PyMongoError:
         raise HTTPException(503, headers={"Retry-After": "2"}) from None
 
@@ -314,7 +345,7 @@ async def recent_incidents(
 @router.get("/v1/projects/{project_id}/metrics", response_model=Metrics)
 @router.get("/v1/metrics", response_model=Metrics | None)
 async def overview_metrics(request: Request, response: Response, project_id: str | None = None,
-                           window: Window = "24h"):
+                           window: Window = "24h", fresh: bool = False):
     """Delivery counts for events received in this window, plus current queue and worker state."""
     response.headers["Cache-Control"] = "no-store"
     project = request.app.state.project
@@ -322,4 +353,4 @@ async def overview_metrics(request: Request, response: Response, project_id: str
         raise HTTPException(403)
     if not project:
         return None
-    return await project_metrics(database(request), project, window)
+    return await overview(request.app.state.metrics_cache, database(request), project, window, fresh)

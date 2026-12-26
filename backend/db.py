@@ -102,6 +102,13 @@ async def ensure_indexes(db: AsyncDatabase) -> dict[str, list[str]]:
         ),
     ]
 
+    created["sources"] = [
+        await db["sources"].create_index(
+            [("project_id", ASCENDING), ("_id", ASCENDING)],
+            name="idx_sources_project_page",
+        ),
+    ]
+
     created["events"] = [
         await db["events"].create_index(
             [("project_id", ASCENDING), ("created_at", DESCENDING), ("event_id", DESCENDING)],
@@ -119,6 +126,10 @@ async def ensure_indexes(db: AsyncDatabase) -> dict[str, list[str]]:
     ]
 
     created["deliveries"] = [
+        await db["deliveries"].create_index(
+            [("project_id", ASCENDING), ("updated_at", DESCENDING), ("_id", DESCENDING)],
+            name="idx_deliveries_project_recent",
+        ),
         await db["deliveries"].create_index(
             [("project_id", ASCENDING), ("event_id", ASCENDING), ("_id", ASCENDING)],
             name="idx_deliveries_project_event",

@@ -203,6 +203,7 @@ def test_collection_and_index_initialization() -> None:
 
     assert set(indexes.keys()) == {
         "projects",
+        "sources",
         "endpoints",
         "events",
         "deliveries",
