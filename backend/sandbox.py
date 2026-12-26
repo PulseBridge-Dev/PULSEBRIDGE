@@ -31,6 +31,26 @@ DEFAULT_RUN_TTL_SECONDS = 1800
 DEFAULT_MAX_PER_SESSION = 5
 DEFAULT_MAX_GLOBAL = 100
 SESSION_HEADER = "X-PB-Sandbox-Session"
+SESSION_COOKIE = "__Host-pb-sandbox"
+
+
+def cookie_mode(request: Request) -> bool:
+    if request.headers.get("X-PB-Sandbox-Mode") != "cookie":
+        return False
+    # An explicit non-simple header is required even for reads. Never allow
+    # the cross-origin header API to export a browser's HttpOnly token.
+    origin = request.headers.get("origin")
+    if (SESSION_HEADER in request.headers
+            or request.headers.get("sec-fetch-site", "same-origin") != "same-origin"
+            or (origin and origin != "https://" + request.headers.get("host", ""))):
+        raise HTTPException(403)
+    return True
+
+
+def session_value(request: Request) -> str | None:
+    if cookie_mode(request):
+        return request.cookies.get(SESSION_COOKIE)
+    return request.headers.get(SESSION_HEADER)
 
 _FIXED_RECEIVERS: dict[str, dict[str, str]] = {
     "ep_orders_api": {"name": "Orders API", "url": "https://orders.sandbox.internal/payment"},
@@ -400,10 +420,14 @@ async def create_sandbox_run(
     response: Response,
     session_token: str | None = Header(default=None, alias=SESSION_HEADER),
 ) -> SandboxRunResponse:
-    cleaned = (session_token or "").strip()
+    cleaned = (session_value(request) or "").strip()
     if len(cleaned) < 16:
         cleaned = secrets.token_urlsafe(32)
-    response.headers[SESSION_HEADER] = cleaned
+    if cookie_mode(request):
+        response.set_cookie(SESSION_COOKIE, cleaned, max_age=_sandbox_limits()[0],
+                            path="/", secure=True, httponly=True, samesite="strict")
+    else:
+        response.headers[SESSION_HEADER] = cleaned
     store: SandboxStore = request.app.state.sandbox_store
     return await store.create_run(
         scenario_id=payload.scenario_id,
@@ -417,7 +441,7 @@ async def get_sandbox_run(
     request: Request,
     session_token: str | None = Header(default=None, alias=SESSION_HEADER),
 ) -> SandboxRunResponse:
-    session_hash = _require_session_hash(session_token)
+    session_hash = _require_session_hash(session_value(request))
     store: SandboxStore = request.app.state.sandbox_store
     return await store.get_run(run_id=run_id, session_hash=session_hash)
 
@@ -428,6 +452,6 @@ async def reset_sandbox_run(
     request: Request,
     session_token: str | None = Header(default=None, alias=SESSION_HEADER),
 ) -> SandboxRunResponse:
-    session_hash = _require_session_hash(session_token)
+    session_hash = _require_session_hash(session_value(request))
     store: SandboxStore = request.app.state.sandbox_store
     return await store.reset_run(run_id=run_id, session_hash=session_hash)

@@ -3,6 +3,7 @@ import os
 import re
 from datetime import datetime, timezone
 from functools import lru_cache
+from typing import Literal
 
 import jwt
 from fastapi import Depends, HTTPException, Request
@@ -11,9 +12,13 @@ from pydantic import BaseModel
 from pymongo import ReturnDocument
 
 
+Role = Literal["owner", "operator", "viewer"]
+
+
 class Session(BaseModel):
     user_id: str
     project_access: bool
+    role: Role | None
 
 
 @lru_cache(maxsize=2)
@@ -58,14 +63,31 @@ def verify_session(
     return claims["sub"]
 
 
-def has_access(subject: str) -> bool:
-    # Temporary operator list for this single-project server until invitations land.
-    allowed = os.getenv("PB_CLERK_MEMBER_IDS", "").split(",")
-    return subject in {value.strip() for value in allowed}
+def project_role(subject: str) -> Role | None:
+    # One project per server. Conflicting assignments fail closed.
+    roles: dict[Role, str] = {
+        "owner": "PB_CLERK_OWNER_IDS", "operator": "PB_CLERK_MEMBER_IDS",
+        "viewer": "PB_CLERK_VIEWER_IDS",
+    }
+    assigned = [role for role, key in roles.items()
+                if subject in {v.strip() for v in os.getenv(key, "").split(",") if v.strip()}]
+    return assigned[0] if len(assigned) == 1 else None
 
 
-def require_member(subject: str = Depends(verify_session)) -> None:
-    if not has_access(subject):
+def require_member(subject: str = Depends(verify_session)) -> Role:
+    role = project_role(subject)
+    if not role:
+        raise HTTPException(403)
+    return role
+
+
+def require_operator(role: Role = Depends(require_member)) -> None:
+    if role not in ("operator", "owner"):
+        raise HTTPException(403)
+
+
+def require_owner(role: Role = Depends(require_member)) -> None:
+    if role != "owner":
         raise HTTPException(403)
 
 
@@ -85,4 +107,5 @@ async def current_session(
         upsert=True, return_document=ReturnDocument.AFTER,
         projection={"clerk_id": 1},
     )
-    return Session(user_id=user["clerk_id"], project_access=has_access(subject))
+    role = project_role(subject)
+    return Session(user_id=user["clerk_id"], project_access=role is not None, role=role)

@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import os
 import re
@@ -20,11 +21,11 @@ from starlette.exceptions import HTTPException
 
 if __package__:
     from . import db as mongo_db_module
-    from . import identity, intake, schemas, workspace, provision, sandbox, performance
+    from . import identity, intake, schemas, workspace, provision, sandbox, performance, guards, telemetry
     from .replay_store import InMemoryReplayStore, MongoReplayStore, ReplayStore
 else:  # uvicorn main:app --app-dir backend
     import db as mongo_db_module
-    import identity, intake, schemas, workspace, provision, sandbox, performance
+    import identity, intake, schemas, workspace, provision, sandbox, performance, guards, telemetry
     from replay_store import InMemoryReplayStore, MongoReplayStore, ReplayStore
 
 CLIENT_TRACE = re.compile(r"[A-Za-z0-9._-]{1,128}")
@@ -71,7 +72,7 @@ def add_trace_headers(request: Request, response: Response) -> None:
 
 async def assign_request_id(request: Request, call_next):
     request.state.request_id = str(uuid4())
-    response = await call_next(request)
+    response = await telemetry.serve(request, call_next)
     add_trace_headers(request, response)
     if request.url.path.startswith("/v1/"):
         response.headers["Cache-Control"] = "no-store"
@@ -111,7 +112,7 @@ async def handle_validation_error(request: Request, _exc: RequestValidationError
 
 
 async def handle_unexpected_error(request: Request, _exc: Exception) -> JSONResponse:
-    logger.error("Unhandled API error request_id=%s", request.state.request_id)
+    logger.error('{"event":"http.unhandled","request_id":"%s"}', request.state.request_id)
     return error_response(request, 500, "INTERNAL_SERVER_ERROR", "An unexpected error occurred.")
 
 
@@ -130,6 +131,7 @@ def create_app(
     @asynccontextmanager
     async def lifespan(application: FastAPI):
         client = None
+        tracing = None
         try:
             if mongo_db is not None:
                 await mongo_db_module.ensure_indexes(mongo_db)
@@ -150,8 +152,12 @@ def create_app(
                     application.state.replay_store = MongoReplayStore(database, project)
                     application.state.sources.update(await intake.configured_sources(database, project))
             application.state.metrics_cache = performance.open_cache()
+            application.state.api_timeout = telemetry.deadline()
+            tracing = application.state.tracing = telemetry.provider("pulsebridge-api")
             yield
         finally:
+            if tracing is not None:
+                await asyncio.to_thread(tracing.shutdown)
             if client is not None:
                 await client.close()
             if application.state.metrics_cache is not None:
@@ -172,6 +178,8 @@ def create_app(
         return error_response(request, 503, "STORAGE_UNAVAILABLE", "Database unavailable.")
 
     application.state.setup_key = None
+    application.state.api_timeout = telemetry.deadline()
+    application.state.tracing = telemetry.trace.get_tracer_provider()
     application.state.metrics_cache = None
     application.state.project = None
     application.state.sources = {}
@@ -187,6 +195,8 @@ def create_app(
     origins = frontend_origins()
     application.state.frontend_origins = origins
     application.add_middleware(performance.ReadCompression)
+    application.add_middleware(telemetry.ApiDeadline, error=error_response)
+    application.add_middleware(guards.ApiGuard, error=error_response)
     application.add_middleware(
         CORSMiddleware,
         allow_origins=origins,
@@ -197,7 +207,7 @@ def create_app(
             "X-PB-Sandbox-Session",
         ],
         expose_headers=[
-            "X-Request-ID", "X-Correlation-ID", "X-Intake-Request-ID",
+            "X-Request-ID", "X-Correlation-ID", "X-Intake-Request-ID", "X-Trace-ID",
             "Retry-After", "X-Next-Cursor", "X-PB-Server-Time",
             "X-PB-Sandbox-Session",
         ],
@@ -225,7 +235,7 @@ def create_app(
         }
 
     application.include_router(workspace.router, dependencies=private)
-    application.include_router(provision.router, dependencies=private)
+    application.include_router(provision.router, dependencies=[Depends(identity.require_owner)])
 
     application.post(
         "/v1/events/{endpoint_id}", status_code=202, tags=["Intake"],
@@ -257,7 +267,7 @@ def create_app(
 
     @application.post(
         "/v1/deliveries/{delivery_id}/replay",
-        dependencies=private,
+        dependencies=[Depends(identity.require_operator)],
         response_model=schemas.ReplayReceipt,
         status_code=202,
         summary="Queue an audited replay for an eligible delivery",

@@ -19,6 +19,8 @@ def token(monkeypatch):
     monkeypatch.setenv("CLERK_ISSUER", ISSUER)
     monkeypatch.setenv("FRONTEND_URL", ORIGIN)
     monkeypatch.setenv("PB_CLERK_MEMBER_IDS", "user_member")
+    monkeypatch.setenv("PB_CLERK_OWNER_IDS", "user_owner")
+    monkeypatch.setenv("PB_CLERK_VIEWER_IDS", "user_viewer")
     key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     public = jwt.algorithms.RSAAlgorithm.to_jwk(key.public_key(), as_dict=True)
     monkeypatch.setattr(jwt.PyJWKClient, "fetch_data",
@@ -60,15 +62,32 @@ def test_session_validation(token):
         assert client.get("/v1/deliveries/del_103_crm/preview", headers=token()).is_success
 
 
+def test_roles_block_mutations_before_domain_logic(token, monkeypatch):
+    with TestClient(create_app(use_mongo=False)) as client:
+        path = "/v1/deliveries/del_103_crm"
+        viewer = token(sub="user_viewer")
+        assert client.get(path + "/preview", headers=viewer).status_code == 200
+        assert client.post(path + "/replay", json={}, headers=viewer).status_code == 403
+        assert client.post(path + "/replay", json={}, headers=token()).status_code == 422
+        for subject in ("user_viewer", "user_member"):
+            for route in ("sources", "sources/src_checkout/rotate"):
+                assert client.post("/v1/setup/" + route, headers=token(sub=subject)).status_code == 403
+        # Ownership does not bypass local setup protections.
+        assert client.post("/v1/setup/sources", headers=token(sub="user_owner")).status_code == 403
+        monkeypatch.setenv("PB_CLERK_OWNER_IDS", "user_viewer")
+        assert client.get(path + "/preview", headers=viewer).status_code == 403
+
+
 def test_mongo_session_and_membership(storage, token):
     db, _, _ = storage
     with TestClient(create_app()) as client:
         for _ in range(2):
             response = client.get("/v1/me", headers=token())
-            assert response.json() == {"user_id": "user_member", "project_access": True}
+            assert response.json() == {"user_id": "user_member", "project_access": True, "role": "operator"}
             assert response.headers["cache-control"] == "no-store"
         outsider = token(sub="user_other")
         assert client.get("/v1/me", headers=outsider).json()["project_access"] is False
+        assert client.get("/v1/me", headers=outsider).json()["role"] is None
         assert client.get("/v1/sources", headers=outsider).status_code == 403
         sources = client.get("/v1/sources", headers=token())
         assert sources.status_code == 200

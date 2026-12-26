@@ -5,5 +5,5 @@ from backend.main import create_app
 
 def create_member_app(**kwargs):
     app = create_app(**kwargs)
-    app.dependency_overrides[require_member] = lambda: None
+    app.dependency_overrides[require_member] = lambda: "owner"
     return app
