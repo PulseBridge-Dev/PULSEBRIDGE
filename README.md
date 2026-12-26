@@ -99,7 +99,18 @@ backend/.venv/Scripts/python.exe -m pytest backend/tests -v
 
 ## Workspace configuration
 
-The API reads the configured database and never seeds data at startup. The workspace starts empty and restores saved dashboard settings on restart. The old demo project is excluded and its documents are left intact. No database, project or source is selected from the browser. The workspace is intended for local use until authentication and membership checks are implemented.
+### Sign in to the private app (Day 21)
+
+The public build (`npm run build:sandbox`) and `backend.hosted` do not require Clerk. For the private app use `backend.main:app` and the normal Vite development server.
+
+1. Install dependencies with `npm.cmd --prefix frontend ci` and `python -m pip install -r backend/requirements-dev.txt` in the backend virtual environment.
+2. Use one Clerk development instance. In `frontend/.env` set `VITE_CLERK_PUBLISHABLE_KEY` to its publishable key. In `backend/.env` set `CLERK_ISSUER` to the exact HTTPS issuer (no path) and `FRONTEND_URL=http://localhost:5173`. Use a private MongoDB replica set or Atlas database. Keep the public sandbox database separate. No Clerk secret key is needed.
+3. From the repository root run `python -m uvicorn backend.main:app --port 8000 --no-proxy-headers` and in another terminal `npm.cmd --prefix frontend run dev`. Visit [the workspace](http://127.0.0.1:5173/#overview) and sign in or create an account.
+4. New accounts start with access pending. Verify the person's identity in Clerk. The operator can add trusted Clerk user IDs to `PB_CLERK_MEMBER_IDS` in `backend/.env` (comma separated), restart FastAPI and select **Check access**. Removing an ID and restarting revokes project access. Do not grant test accounts access to real projects.
+
+`GET /v1/me` maps the verified issuer and subject to one MongoDB `users` record. Missing or invalid bearer tokens return 401. Valid users outside the list receive 403 on project routes. The list grants operator access to this server's single project, including replay. Source setup still requires the loopback and setup checks. Invitations and per-role permissions are separate roadmap work. Keep this server private until those checks ship.
+
+The API reads the configured database and never seeds data at startup. The workspace starts empty and restores saved dashboard settings on restart. The old demo project is excluded and its documents are left intact. No database, project or source is selected from the browser.
 
 - `GET /healthz` checks process liveness. `GET /readyz` pings the configured MongoDB database.
 - `GET /v1/events` returns events for the configured project with delivery attempts and no payload bytes. Use `limit` (1–100, default 50) and optional `status` to match any delivery. Pass the `X-Next-Cursor` header value as `cursor` for the next older page with the same filter.
