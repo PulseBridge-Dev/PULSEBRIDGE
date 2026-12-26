@@ -1,9 +1,12 @@
-import { StrictMode, useLayoutEffect, useState } from 'react'
+import { lazy, StrictMode, Suspense, useLayoutEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { Site } from './Site'
 import { Workspace } from './Workspace'
 import './styles.css'
 import { hosted } from './api'
+import { workspaceRoute } from './access'
+
+const PrivateWorkspace = import.meta.env.MODE === 'sandbox' ? null : lazy(() => import('./PrivateWorkspace'))
 function App() {
   const [page, setPage] = useState(location.hash.slice(1))
   useLayoutEffect(() => {
@@ -17,11 +20,13 @@ function App() {
     else window.scrollTo(0, 0)
   }, [page])
   const route = page.split('?')[0]
-  return ['overview', 'events', 'sources', 'sandbox'].includes(route) || route.startsWith('events/') ? (
-    <Workspace page={hosted && route !== 'overview' ? 'sandbox' : route} />
-  ) : (
-    <Site />
-  )
+  const access = workspaceRoute(page, hosted)
+  if (PrivateWorkspace && access === 'private') {
+    return <Suspense fallback={<p role="status">Opening workspace…</p>}>
+      <PrivateWorkspace page={route} />
+    </Suspense>
+  }
+  return access === 'site' ? <Site /> : <Workspace page={access === 'sandbox' ? 'sandbox' : route} />
 }
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

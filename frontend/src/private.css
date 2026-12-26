@@ -1,0 +1,25 @@
+.local .private-entry {
+  display: grid;
+  justify-items: center;
+  align-content: center;
+  gap: 24px;
+  min-height: calc(100svh - var(--header-clearance));
+  padding: 32px 0;
+  grid-template-columns: minmax(0, 1fr);
+}
+.private-entry .cl-rootBox,
+.private-entry .cl-cardBox {
+  max-width: 100%;
+}
+.private-notice {
+  width: min(100%, 28rem);
+  display: grid;
+  justify-items: start;
+  gap: 16px;
+  padding: var(--panel-inset);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+}
+.private-notice code { overflow-wrap: anywhere; max-width: 100%; }
+.local .private-notice h1 { font-size: 1.5rem; margin: 0; }
