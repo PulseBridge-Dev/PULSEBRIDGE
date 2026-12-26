@@ -14,7 +14,7 @@ from pymongo import MongoClient
 from backend.db import load_mongo_settings
 
 ROUTES = ("ep_a", "ep_b", "ep_c")
-from backend.main import create_app
+from backend.tests.member_client import create_member_app as create_app
 from backend.sender import signed_body
 
 

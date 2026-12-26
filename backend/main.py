@@ -8,7 +8,7 @@ from http import HTTPStatus
 from typing import Literal
 from uuid import uuid4
 
-from fastapi import FastAPI, Header, Request, Response
+from fastapi import Depends, FastAPI, Header, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
@@ -20,11 +20,11 @@ from starlette.exceptions import HTTPException
 
 if __package__:
     from . import db as mongo_db_module
-    from . import intake, schemas, workspace, provision, sandbox
+    from . import identity, intake, schemas, workspace, provision, sandbox
     from .replay_store import InMemoryReplayStore, MongoReplayStore, ReplayStore
 else:  # uvicorn main:app --app-dir backend
     import db as mongo_db_module
-    import intake, schemas, workspace, provision, sandbox
+    import identity, intake, schemas, workspace, provision, sandbox
     from replay_store import InMemoryReplayStore, MongoReplayStore, ReplayStore
 
 CLIENT_TRACE = re.compile(r"[A-Za-z0-9._-]{1,128}")
@@ -73,6 +73,8 @@ async def assign_request_id(request: Request, call_next):
     request.state.request_id = str(uuid4())
     response = await call_next(request)
     add_trace_headers(request, response)
+    if request.url.path.startswith("/v1/"):
+        response.headers["Cache-Control"] = "no-store"
     return response
 
 
@@ -185,7 +187,7 @@ def create_app(
         allow_origins=origins,
         allow_methods=["GET", "POST"],
         allow_headers=[
-            "Content-Type", "Idempotency-Key", "X-Request-ID",
+            "Content-Type", "Idempotency-Key", "X-Request-ID", "Authorization",
             "X-PB-Event-ID", "X-PB-Timestamp", "X-PB-Signature", "X-PB-Setup",
             "X-PB-Sandbox-Session",
         ],
@@ -199,7 +201,11 @@ def create_app(
     application.get("/healthz", summary="Check API health")(health)
     application.include_router(sandbox.router)
 
-    @application.get("/v1/worker/heartbeat", summary="Inspect latest worker heartbeat", tags=["Operations"])
+    application.get("/readyz")(workspace.ready)
+    application.get("/v1/me", response_model=identity.Session)(identity.current_session)
+    private = [Depends(identity.require_member)]
+
+    @application.get("/v1/worker/heartbeat", dependencies=private, tags=["Operations"])
     async def worker_heartbeat(request: Request) -> dict[str, object]:
         database = getattr(request.app.state, "mongo_db", None)
         project = getattr(request.app.state, "project", None)
@@ -213,8 +219,8 @@ def create_app(
             "last_heartbeat_at": last_at.isoformat() if hasattr(last_at, "isoformat") else last_at,
         }
 
-    application.include_router(workspace.router)
-    application.include_router(provision.router)
+    application.include_router(workspace.router, dependencies=private)
+    application.include_router(provision.router, dependencies=private)
 
     application.post(
         "/v1/events/{endpoint_id}", status_code=202, tags=["Intake"],
@@ -233,6 +239,7 @@ def create_app(
 
     @application.get(
         "/v1/deliveries/{delivery_id}/preview",
+        dependencies=private,
         response_model=schemas.ReplayPreviewResponse,
         summary="Preview replay eligibility for a delivery",
         tags=["Replay"],
@@ -245,6 +252,7 @@ def create_app(
 
     @application.post(
         "/v1/deliveries/{delivery_id}/replay",
+        dependencies=private,
         response_model=schemas.ReplayReceipt,
         status_code=202,
         summary="Queue an audited replay for an eligible delivery",

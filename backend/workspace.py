@@ -37,7 +37,6 @@ def database(request: Request):
     return db
 
 
-@router.get("/readyz")
 async def ready(request: Request):
     await database(request).command("ping")
     return {"status": "ok"}

@@ -14,7 +14,7 @@ def client(monkeypatch):
 def test_allowed_dashboard(client, origin):
     for path, method, headers in [
         ("/healthz", "GET", "x-request-id"),
-        ("/v1/events", "GET", "x-request-id"),
+        ("/v1/events", "GET", "x-request-id,authorization"),
         ("/v1/deliveries/del_103_crm/preview", "GET", "x-request-id"),
         ("/v1/deliveries/del_103_crm/replay", "POST", "idempotency-key,content-type"),
         ("/v1/events/src_checkout", "POST", "x-pb-event-id,x-pb-timestamp,x-pb-signature,content-type"),
@@ -27,7 +27,7 @@ def test_allowed_dashboard(client, origin):
         assert response.status_code == 200
         assert response.headers["access-control-allow-origin"] == origin
         assert "access-control-allow-credentials" not in response.headers
-    for path, code in [("/healthz", 200), ("/v1/deliveries/missing/preview", 404)]:
+    for path, code in [("/healthz", 200), ("/v1/deliveries/missing/preview", 401)]:
         response = client.get(path, headers={"Origin": origin})
         assert response.status_code == code
         assert response.headers["access-control-allow-origin"] == origin
