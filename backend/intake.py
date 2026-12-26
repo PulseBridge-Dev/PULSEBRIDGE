@@ -202,11 +202,17 @@ async def persist(db, source: Source, external: str, event_type: str, raw: bytes
         )
         if not active:
             raise HTTPException(503)
-        for route in source.routes:
-            target = await db.endpoints.find_one(
-                {"_id": route, "project_id": source.project_id, "status": "active"},
-                session=session,
+        # Read the whole route set from the same transaction snapshot. MongoDB
+        # does not guarantee $in order, so validate in configured order below.
+        targets = {
+            row["_id"]: row async for row in db.endpoints.find(
+                {"_id": {"$in": list(source.routes)}, "project_id": source.project_id,
+                 "status": "active"},
+                {"name": 1, "org_id": 1, "config_version": 1}, session=session,
             )
+        }
+        for route in source.routes:
+            target = targets.get(route)
             # Day 6 endpoints are project-scoped. Honor explicit tenant ownership
             # when present and reject broken routes before committing any work.
             if (

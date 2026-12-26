@@ -128,6 +128,7 @@ class _FakeWorkerDB:
     def __init__(self) -> None:
         self.client = _FakeClient()
         self.endpoints = _FakeCollection()
+        self.sources = _FakeCollection()
         self.events = _FakeCollection()
         self.deliveries = _FakeCollection()
         self.outbox = _FakeCollection()

@@ -146,6 +146,7 @@ class _FakeTransactionalDB:
     def __init__(self) -> None:
         self.client = _FakeClient(self)
         self.endpoints = _FakeCollection()
+        self.sources = _FakeCollection()
         self.events = _FakeCollection()
         self.deliveries = _FakeCollection()
         self.outbox = _FakeCollection()
