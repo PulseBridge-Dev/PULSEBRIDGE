@@ -2,7 +2,7 @@ from datetime import datetime, timedelta, timezone
 
 from fastapi.testclient import TestClient
 
-from backend.main import create_app
+from backend.tests.member_client import create_member_app as create_app
 from backend.tests.test_day16_sandbox import _FakeSandboxDB
 from backend.tests.test_intake_mongo import storage  # noqa: F401
 

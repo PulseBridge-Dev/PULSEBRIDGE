@@ -9,7 +9,7 @@ from cryptography.fernet import Fernet
 from fastapi.testclient import TestClient
 
 from backend import worker
-from backend.main import create_app
+from backend.tests.member_client import create_member_app as create_app
 from backend.tests.controlled_receiver import success_receiver
 
 
