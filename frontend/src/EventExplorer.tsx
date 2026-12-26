@@ -743,7 +743,9 @@ function EventResults({ eventId, position }: {
                   <time dateTime={event.received_at}>
                     {eventDate.format(received)} · {utcClock.format(received)} UTC
                   </time>
-                  <code title={event.id}>{event.id}</code>
+                  <code className="compact-id" title={event.id}>
+                    <span>{event.id.slice(0, -10)}</span><span>{event.id.slice(-10)}</span>
+                  </code>
                   <span className={summary}>
                     {summary
                       ? deliveryStatusLabels[summary] + ' · ' + delivered + '/' + event.deliveries.length + ' delivered'
@@ -851,7 +853,7 @@ function EventResults({ eventId, position }: {
             )}
 
             <div className="replay-actions">
-              <button type="button" onClick={closeDialog} disabled={submitting}>
+              <button type="button" className="cta" onClick={closeDialog} disabled={submitting}>
                 Close
               </button>
               <button

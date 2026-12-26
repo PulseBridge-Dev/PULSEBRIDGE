@@ -417,7 +417,7 @@ function drawChart() {
     getComputedStyle(canvas)
       .getPropertyValue('--' + name)
       .trim()
-  ctx.font = '11px Plex, monospace'
+  ctx.font = color('type-meta') + ' ' + color('mono')
   ctx.fillStyle = color('muted')
   const labels =
     range === '24h'
@@ -458,8 +458,13 @@ function drawChart() {
   }
   const primary = coords(values),
     fill = ctx.createLinearGradient(0, top, 0, bottom)
-  fill.addColorStop(0, color('accent') + '46')
-  fill.addColorStop(1, color('accent') + '03')
+  // Smoothstep keeps the fill tangent to the canvas at each end.
+  const accent = color('accent')
+  for (let step = 0; step <= 16; step++) {
+    const t = step / 16
+    const opacity = Math.round(70 * (1 - t * t * (3 - 2 * t)))
+    fill.addColorStop(t, accent + opacity.toString(16).padStart(2, '0'))
+  }
   trace(primary)
   ctx.lineTo(right, bottom)
   ctx.lineTo(left, bottom)
@@ -543,7 +548,7 @@ function render() {
   if (page === 'destinations')
     $('main').innerHTML =
       head('Destinations', 'Receivers connected to the Checkout project.') +
-      '<section class="panel"><div class="panel-head"><h2>Configured receivers</h2></div><div class="table-wrap"><table><thead><tr><th>Destination</th><th>Policy</th><th>Health</th></tr></thead><tbody><tr><td>Orders API</td><td>Receiver deduplicates</td><td>' +
+      '<section class="panel"><div class="panel-head"><h2>Configured receivers</h2></div><div class="table-wrap destinations-table"><table><thead><tr><th>Destination</th><th>Policy</th><th>Health</th></tr></thead><tbody><tr><td>Orders API</td><td>Receiver deduplicates</td><td>' +
       pill('Healthy', 'ok') +
       '</td></tr><tr><td>Team chat</td><td>Hold on unknown outcome</td><td>' +
       pill('Healthy', 'ok') +

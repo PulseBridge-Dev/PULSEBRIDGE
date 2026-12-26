@@ -239,6 +239,7 @@ export function SandboxRunner() {
                 ? <p><strong>CRM recovered.</strong> One replay delivered. Audit receipt <code>{run.replay_id}</code></p>
                 : <p>Review the latest attempts. No automatic recovery is available.</p>}
           </div>}
+          <p className="run-expiry">Run expires <time dateTime={run.expires_at}>{new Date(run.expires_at).toUTCString()}</time>. Resetting keeps this deadline.</p>
           <article className="card sandbox-history">
             <DeliveryTimeline run={run.run_id} deliveries={run.event.deliveries.map(d => ({
               id: d.delivery_id, destination: d.destination_name, attempts: d.attempts, status: d.status,
@@ -246,7 +247,6 @@ export function SandboxRunner() {
             <details className="run-details">
               <summary>Run details</summary>
               <p>Run <code>{run.run_id}</code> · {run.reset_count} resets</p>
-              <p>Expires <time dateTime={run.expires_at}>{new Date(run.expires_at).toUTCString()}</time></p>
               {run.event.deliveries.map(d => (
                 <p key={d.delivery_id}>{d.destination_name} · Operation key <code>{d.operation_key}</code> · Config v{d.config_version} · Generation {d.generation}</p>
               ))}

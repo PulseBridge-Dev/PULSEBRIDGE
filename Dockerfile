@@ -4,7 +4,8 @@ COPY frontend/package*.json ./
 RUN npm ci
 COPY frontend/index.html frontend/vite.config.ts frontend/tsconfig.json frontend/walkthrough.mjs ./
 COPY frontend/src/ ./src/
-COPY design/*.css design/*.js design/index.html design/*.woff2 design/*-LICENSE.txt /app/design/
+COPY design/*.css design/*.js design/index.html design/preview.png design/*.woff2 design/*-LICENSE.txt /app/design/
+ARG PULSEBRIDGE_PUBLIC_URL
 RUN npm run build:sandbox
 
 FROM python:3.13-slim

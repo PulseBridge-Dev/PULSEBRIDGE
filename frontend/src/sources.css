@@ -6,7 +6,7 @@
 }
 .sources .card,
 .receipt-note {
-  padding: 24px;
+  padding: var(--panel-inset);
   min-width: 0;
 }
 .sources header,
@@ -19,7 +19,7 @@
   align-items: center;
   gap: 10px;
   flex-wrap: wrap;
-  font-size: 14px;
+  font-size: var(--type-ui);
 }
 .sources header {
   margin-bottom: 16px;
@@ -27,7 +27,7 @@
 .sources header span,
 .source-code span,
 .sources small {
-  font-size: 13px;
+  font-size: var(--type-meta);
   color: var(--muted);
 }
 .sources .ready,
@@ -40,7 +40,7 @@
 }
 .sources p {
   margin: 6px 0;
-  font-size: 14px;
+  font-size: var(--type-ui);
   line-height: 1.65;
 }
 .source-code {
@@ -68,13 +68,13 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  font-size: 14px;
+  font-size: var(--type-ui);
   min-height: 44px;
 }
 .sources summary:after {
   content: '+';
   color: var(--accent);
-  font-size: 20px;
+  font-size: var(--type-heading);
 }
 .sources details[open] summary:after {
   content: '−';
@@ -110,7 +110,7 @@
   border-radius: 20px;
 }
 .receipt-note h2 {
-  font-size: 18px;
+  font-size: var(--type-heading);
 }
 .route-list > div {
   padding: 12px 0;
@@ -118,7 +118,7 @@
 }
 .route-list code {
   flex-basis: 100%;
-  font-size: 12px;
+  font-size: var(--type-meta);
   color: var(--muted);
 }
 .route-list > div + div {
@@ -146,15 +146,12 @@
   .receipt-note {
     padding: 18px;
   }
-  .bar nav a {
-    padding-inline: 8px;
-  }
 }
 
 .pb-setup {
   display: grid;
   gap: 20px;
-  padding: clamp(16px, 4vw, 30px);
+  padding: var(--panel-inset);
   margin-top: 18px;
 }
 .pb-setup fieldset {
@@ -165,12 +162,12 @@
   padding: 0;
   margin: 0;
 }
-.pb-setup legend { font-weight: 750; font-size: 18px; margin-bottom: 14px; }
+.pb-setup legend { font-weight: 750; font-size: var(--type-heading); margin-bottom: 14px; }
 .pb-setup fieldset + fieldset { margin-top: 10px; }
 .pb-setup label, .pb-copy label {
   display: grid;
   gap: 7px;
-  font-size: 14px;
+  font-size: var(--type-ui);
   font-weight: 650;
   min-width: 0;
 }
@@ -183,7 +180,7 @@
   min-height: 44px;
   padding: 10px 12px;
   font: inherit;
-  font-weight: 450;
+  font-weight: 500;
   width: 100%;
   min-width: 0;
 }
@@ -197,13 +194,13 @@
   gap: 12px;
 }
 .pb-copy { grid-template-columns: minmax(0,1fr) auto; margin-bottom: 18px; }
-.pb-copy input { font: 13px var(--mono); }
-.pb-setup p, .source-info h3 { font-size: 14px; line-height: 1.6; }
+.pb-copy input { font: var(--type-meta) var(--mono); }
+.pb-setup p, .source-info h3 { font-size: var(--type-ui); line-height: 1.6; }
 .pb-setup .source-buttons { margin: 0; }
 .source-info h2, .pb-setup h2, .route-list strong { overflow-wrap: anywhere; }
 @media (max-width: 680px) {
   .pb-target { grid-template-columns: minmax(0,1fr); border-top: 1px solid var(--border); padding-top: 14px; }
 }
 
-.pb-setup .pb-retry { grid-column: 1 / -1; display: flex; align-items: center; font-size: 13px; font-weight: 500; }
+.pb-setup .pb-retry { grid-column: 1 / -1; display: flex; align-items: center; font-size: var(--type-meta); font-weight: 500; }
 .pb-setup .pb-retry input { width: 17px; min-height: 17px; flex: none; accent-color: var(--accent); }
