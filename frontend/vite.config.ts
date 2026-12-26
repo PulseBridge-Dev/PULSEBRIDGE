@@ -17,7 +17,10 @@ function apiOrigin(value: string) {
 }
 
 export default defineConfig(({ mode }) => {
-  const env = loadEnv(mode, process.cwd(), ['PULSEBRIDGE_', 'VITE_API_BASE_URL'])
+  const env = loadEnv(mode, process.cwd(), ['PULSEBRIDGE_', 'VITE_API_BASE_URL', 'VITE_CLERK_PUBLISHABLE_KEY'])
+  const clerkKey = mode === 'sandbox' ? '' : env.VITE_CLERK_PUBLISHABLE_KEY?.trim() || ''
+  if (clerkKey && !/^pk_(test|live)_[A-Za-z0-9_-]+={0,2}$/.test(clerkKey))
+    throw new Error('Use only a Clerk publishable key in the frontend')
   const remote = mode === 'sandbox' ? env.VITE_API_BASE_URL?.trim() : ''
   const sandboxOrigin = remote ? apiOrigin(remote) : ''
   const defaultOrigin = 'https://pulsebridge-4n9x.onrender.com'
@@ -32,9 +35,12 @@ export default defineConfig(({ mode }) => {
   }
 
   return {
+    // Avoid automatically publishing arbitrary VITE_* variables.
+    envPrefix: [],
     // Hosted CSP allows same-origin fonts, but not inline data URLs.
     build: { assetsInlineLimit: (file: string) => file.endsWith('.woff2') ? false : undefined },
     define: {
+      'import.meta.env.VITE_CLERK_PUBLISHABLE_KEY': JSON.stringify(clerkKey),
       'import.meta.env.VITE_API_BASE_URL': JSON.stringify(sandboxOrigin),
       'import.meta.env.API_DOCS_URL': JSON.stringify(
         new URL('/docs', env.PULSEBRIDGE_API_TARGET || 'http://127.0.0.1:8000').href,

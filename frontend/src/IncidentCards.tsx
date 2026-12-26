@@ -1,3 +1,4 @@
+import { Skeleton } from './Skeleton'
 import { useEffect, useState } from 'react'
 import { api } from './api'
 import { attemptLabels } from './DeliveryTimeline'
@@ -100,8 +101,10 @@ export function ProjectIncidents({ since, until }: { since: string; until: strin
       </header>
       <p>Open failures for this period among the 200 most recently updated deliveries. Each group covers five minutes.</p>
       {state === 'error' && <p role="alert">Couldn’t refresh incidents. {groups.length ? 'Showing previous results.' : 'Check the connection and try again.'}</p>}
-      {state === 'loading' && <p role="status">Checking delivery results…</p>}
-      {state === 'ready' && !groups.length && <p className="incident-empty">No open incidents here. <a href="#sandbox">Try a sandbox scenario →</a></p>}
+      {state === 'loading' && !groups.length && <Skeleton label="Checking delivery results" compact />}
+      {state === 'ready' && !groups.length && <p className="card pb-empty" role="status">{offset
+        ? <>No older incidents. Choose Newer to return.</>
+        : <>No open incidents in this period. <a href="#sandbox">Explore a simulated failure →</a></>}</p>}
       <IncidentCards groups={groups} />
       {(offset > 0 || next > 0) && <div className="actions" role="group" aria-label="Incident pages">
         <button className="cta" disabled={!offset || state === 'loading'} onClick={() => setOffset(offset - 5)}>Newer</button>

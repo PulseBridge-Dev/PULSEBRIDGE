@@ -1,8 +1,10 @@
+import { Skeleton } from './Skeleton'
 import { lazy, StrictMode, Suspense, useLayoutEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { Site } from './Site'
 import { Workspace } from './Workspace'
 import './styles.css'
+import './feedback.css'
 import { hosted } from './api'
 import { workspaceRoute } from './access'
 
@@ -22,7 +24,7 @@ function App() {
   const route = page.split('?')[0]
   const access = workspaceRoute(page, hosted)
   if (PrivateWorkspace && access === 'private') {
-    return <Suspense fallback={<p role="status">Opening workspace…</p>}>
+    return <Suspense fallback={<div className="local"><Skeleton label="Opening workspace" /></div>}>
       <PrivateWorkspace page={route} />
     </Suspense>
   }

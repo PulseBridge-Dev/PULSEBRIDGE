@@ -557,11 +557,6 @@ summary {
   cursor: default;
   background: var(--surface);
 }
-.event-placeholder {
-  min-height: 140px;
-  border-radius: 14px;
-  background: var(--surface);
-}
 .event-options {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
