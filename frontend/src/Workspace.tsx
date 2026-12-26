@@ -4,7 +4,7 @@ import { SandboxRunner } from './SandboxRunner'
 import { api, hosted } from './api'
 import { Appearance, Brand } from './Site'
 import { EventExplorer } from './EventExplorer'
-import { useEffect, useState } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 
 type Health = 'checking' | 'ready' | 'offline'
 
@@ -14,7 +14,7 @@ const statusLabels: Record<Health, string> = {
   offline: 'Connection unavailable',
 }
 
-export function Workspace({ page }: { page: string }) {
+export function Workspace({ page, account }: { page: string; account?: ReactNode }) {
   const [health, setHealth] = useState<Health>('checking')
   const [checks, setChecks] = useState(0)
 
@@ -83,11 +83,11 @@ export function Workspace({ page }: { page: string }) {
         </nav>
         <Appearance />
         {hosted ? <a className="cta" href="/walkthrough/">Walkthrough</a>
-          : <a className="cta" href={import.meta.env.API_DOCS_URL}>API docs</a>}
+          : account ?? <a className="cta" href="#overview">Workspace</a>}
       </header>
       <main>
         <div className="split">
-          <span>{hosted ? 'Public demo' : 'Local workspace'}</span>
+          <span>{sandbox || simulated ? 'Public demo' : 'Private workspace'}</span>
           <span className={'status ' + health} role="status">
             {statusLabels[health]}
           </span>
