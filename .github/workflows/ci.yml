@@ -28,7 +28,7 @@ jobs:
           cache-dependency-path: frontend/package-lock.json
       - run: npm ci
         working-directory: frontend
-      - run: node --experimental-strip-types --test src/polling.test.mjs src/sandboxStorage.test.mjs
+      - run: node --experimental-strip-types --test src/*.test.mjs
         working-directory: frontend
       - run: npm run build
         working-directory: frontend
@@ -48,7 +48,30 @@ jobs:
           cache: pip
           cache-dependency-path: backend/requirements*.txt
       - run: python -m pip install -r backend/requirements-dev.txt
+      - name: Start disposable loopback databases
+        run: |
+          docker run -d --name test-mongo -p 127.0.0.1:27017:27017 mongo:8.0 --replSet pbci --bind_ip_all
+          docker run -d --name test-redis -p 127.0.0.1:6379:6379 redis:7-alpine
+          python - <<'PY'
+          from pymongo import MongoClient
+          from time import monotonic, sleep
+          client = MongoClient("mongodb://127.0.0.1:27017/?directConnection=true")
+          client.admin.command("replSetInitiate", {"_id": "pbci", "members": [{"_id": 0, "host": "localhost:27017"}]})
+          deadline = monotonic() + 45
+          while not client.admin.command("hello").get("isWritablePrimary"):
+              if monotonic() >= deadline:
+                  raise RuntimeError("MongoDB test replica did not elect a primary")
+              sleep(.5)
+          PY
       - run: python -m pytest backend/tests -v
+        env:
+          PB_TEST_ATLAS: '0'
+          PB_TEST_MONGO_PORT: '27017'
+          PB_TEST_REDIS_PORT: '6379'
+      - name: Rehearse encrypted backup and restore
+        run: |
+          docker build -t pb-backup-test ops/backup
+          docker run --rm -i --network none --tmpfs /run/secrets:mode=1777 --entrypoint bash pb-backup-test < ops/backup/rehearse.sh
 
   docker:
     name: Docker Integration Test

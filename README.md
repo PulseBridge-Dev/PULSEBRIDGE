@@ -2,6 +2,8 @@
 
 ### Integration Reliability & Automation Platform
 
+[Backups, tracing, timeouts and rollback runbook](docs/RELIABILITY.md)
+
 PulseBridge is a developer-focused SaaS platform designed to
 monitor API and webhook integrations, detect failures,
 automate recovery, and provide AI-powered incident analysis.
@@ -117,9 +119,25 @@ The public build (`npm run build:sandbox`) and `backend.hosted` do not require C
 1. Install dependencies with `npm.cmd --prefix frontend ci` and `python -m pip install -r backend/requirements-dev.txt` in the backend virtual environment.
 2. Use one Clerk development instance. In `frontend/.env` set `VITE_CLERK_PUBLISHABLE_KEY` to its publishable key. In `backend/.env` set `CLERK_ISSUER` to the exact HTTPS issuer (no path) and `FRONTEND_URL=http://localhost:5173`. Use a private MongoDB replica set or Atlas database. Keep the public sandbox database separate. No Clerk secret key is needed.
 3. From the repository root run `python -m uvicorn backend.main:app --port 8000 --no-proxy-headers` and in another terminal `npm.cmd --prefix frontend run dev`. Visit [the workspace](http://127.0.0.1:5173/#overview) and sign in or create an account.
-4. New accounts start with access pending. Verify the person's identity in Clerk. The operator can add trusted Clerk user IDs to `PB_CLERK_MEMBER_IDS` in `backend/.env` (comma separated), restart FastAPI and select **Check access**. Removing an ID and restarting revokes project access. Do not grant test accounts access to real projects.
+4. New accounts start with access pending. Verify each identity in Clerk and put its user ID into exactly one comma-separated list in the private server's `backend/.env`. Restart FastAPI and select **Check access**. Removing an ID and restarting revokes access. Do not grant test accounts access to real projects.
 
-`GET /v1/me` maps the verified issuer and subject to one MongoDB `users` record. Missing or invalid bearer tokens return 401. Valid users outside the list receive 403 on project routes. The list grants operator access to this server's single project, including replay. Source setup still requires the loopback and setup checks. Invitations and per-role permissions are separate roadmap work. Keep this server private until those checks ship.
+| Server setting | Role | Access to the configured project |
+| --- | --- | --- |
+| `PB_CLERK_VIEWER_IDS` | Viewer | Read events, sources, metrics, incidents and replay previews |
+| `PB_CLERK_MEMBER_IDS` | Operator | Viewer access plus queueing eligible replays |
+| `PB_CLERK_OWNER_IDS` | Owner | Operator access plus source creation and key rotation with existing local setup checks |
+
+`GET /v1/me` maps issuer and subject to one MongoDB record. Missing or invalid bearer tokens return 401. Unassigned or conflicting roles receive 403 on project routes. These settings cover one project per server. Invitations and multi-workspace membership remain separate work.
+
+### Credentials and request limits
+
+Clerk owns account passwords. Keep the Clerk secret key, Atlas URI, Redis URL and operator credentials out of frontend files. Vite explicitly defines only public configuration. An owner can view each new webhook signing secret once to configure the sender. Store it in the sender's secret manager.
+
+For the hosted sandbox, generate a separate high-entropy operator token and keep it in your secret manager. Run `python -m backend.operator_hash` in a private terminal and enter the token at the hidden prompt. Store the complete output as `PB_SANDBOX_ADMIN_HASH` in the service environment. Remove `PB_SANDBOX_ADMIN_TOKEN` when using the hash. The legacy token still works alone and is hashed at startup. Send the original token only as a bearer credential to the HTTPS pause endpoint.
+
+The same-origin HTTPS sandbox uses a Secure, HttpOnly, SameSite=Strict host cookie. Local HTTP and separate frontend/API origins use the session header with tab-scoped storage. Existing persistent browser tokens are cleared. A new run may be needed after upgrade.
+
+Token buckets refill per minute per client address per API worker. Limits are 6 operator pause requests, 12 setup requests, 30 session lookups, 30 other writes, 240 reads and 600 signed intake requests. HTTP 429 includes `Retry-After`. Configure trusted proxy addresses explicitly at deployment and use an upstream limiter for shared quotas across replicas. Health probes remain available independently.
 
 The API reads the configured database and never seeds data at startup. The workspace starts empty and restores saved dashboard settings on restart. The old demo project is excluded and its documents are left intact. No database, project or source is selected from the browser.
 
