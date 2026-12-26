@@ -1,5 +1,6 @@
 import { createElement, useState, useEffect } from 'react'
 import { api, hosted } from './api'
+import replayExample from './replay-example.webp'
 import '../../design/theme.js'
 import '../../design/theme.css'
 
@@ -166,6 +167,12 @@ export function Site() {
             <details key={q}>
               <summary>{q}</summary>
               <p>{a}</p>
+              {q === 'Why is replay blocked after a timeout?' && (
+                <a href={replayExample} target="_blank" rel="noreferrer">
+                  <img className="replay-example" src={replayExample} loading="lazy" decoding="async"
+                    width="1280" height="900" alt="Open full-size example of a CRM replay blocked until the receipt is checked" />
+                </a>
+              )}
             </details>
           ))}
         </div>

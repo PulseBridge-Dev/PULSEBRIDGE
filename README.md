@@ -99,6 +99,17 @@ backend/.venv/Scripts/python.exe -m pytest backend/tests -v
 
 ## Workspace configuration
 
+### Dashboard performance
+
+For optional local caching, run `docker compose -f compose.cache.yaml up -d --wait`, set `PB_REDIS_URL=redis://127.0.0.1:16381/0` in the ignored `backend/.env` and restart the private API. Stop the cache with `docker compose -f compose.cache.yaml down`. This development container binds only to loopback, has a 32 MB eviction limit and disables persistence. Use a dedicated authenticated TLS Redis instance for hosted use.
+
+Only project overview aggregates are cached. They are scoped by Clerk issuer, database, project and time window for five seconds. **Refresh** bypasses the cache. Missing or unavailable Redis falls back to MongoDB. Identity, webhook payloads, delivery decisions and public sandbox runs stay outside Redis.
+
+- Events searches literal text in event IDs, event types and source IDs or names after 300 ms of idle time. Pass the same `q`, status and time range when following the `X-Next-Cursor` header with `cursor`.
+- Sources uses `after` and Incidents uses `offset` from the same response header. Both accept `limit` from 1 to 100. Incidents group the latest 200 deliveries before paging. Refresh to restart when live results change.
+- FastAPI negotiates Brotli or gzip for eligible GET responses. Mutation responses, setup secrets and range requests are excluded. The walkthrough FAQ image loads on demand. Social link previews retain their PNG.
+- To include the Redis integration test, set `PB_TEST_REDIS_PORT` to a disposable loopback Redis port alongside `PB_TEST_ATLAS=0` and the disposable replica set's `PB_TEST_MONGO_PORT`.
+
 ### Sign in to the private app (Day 21)
 
 The public build (`npm run build:sandbox`) and `backend.hosted` do not require Clerk. For the private app use `backend.main:app` and the normal Vite development server.
