@@ -9,6 +9,8 @@
 *.p12
 *.pfx
 *.pem
+*.archive.gz.age
+*.agekey
 secrets/
 
 # Python
