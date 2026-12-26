@@ -48,22 +48,24 @@ def test_required_headers(client, header):
 
 
 @pytest.mark.parametrize(
-    "body,headers,status",
+    "body,make_headers,status",
     [
-        (BODY + b" ", signed(), 401),
-        (BODY, signed(offset=-301), 401),
-        (BODY, signed(offset=360), 401),
-        (BODY, signed(event_id="bad.id"), 401),
-        (BODY, {**signed(), "X-PB-Signature": "0" * 64}, 401),
-        (b"{", signed(b"{"), 400),
-        (b"[]", signed(b"[]"), 400),
-        (b"{}", signed(b"{}"), 400),
-        (b'{"event_type":1.2}', signed(b'{"event_type":1.2}'), 400),
-        (BODY, {**signed(), "Content-Type": "text/plain"}, 415),
-        pytest.param(b"x" * 262145, signed(), 413, id="oversized"),
+        (BODY + b" ", lambda: signed(), 401),
+        (BODY, lambda: signed(offset=-301), 401),
+        (BODY, lambda: signed(offset=360), 401),
+        (BODY, lambda: signed(event_id="bad.id"), 401),
+        (BODY, lambda: {**signed(), "X-PB-Signature": "0" * 64}, 401),
+        (b"{", lambda: signed(b"{"), 400),
+        (b"[]", lambda: signed(b"[]"), 400),
+        (b"{}", lambda: signed(b"{}"), 400),
+        (b'{"event_type":1.2}', lambda: signed(b'{"event_type":1.2}'), 400),
+        (BODY, lambda: {**signed(), "Content-Type": "text/plain"}, 415),
+        pytest.param(b"x" * 262145, lambda: signed(), 413, id="oversized"),
     ],
 )
-def test_reject_before_storage(client, body, headers, status):
+def test_reject_before_storage(client, body, make_headers, status):
+    # Sign at request time so a slow suite cannot move future timestamps into the valid window.
+    headers = make_headers()
     assert client.post(URL, content=body, headers=headers).status_code == status
 
 

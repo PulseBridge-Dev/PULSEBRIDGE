@@ -428,6 +428,7 @@ jobs:
       packages: read
     outputs:
       deployed: ${{ steps.render.outputs.deployed }}
+      deploy_id: ${{ steps.render.outputs.deploy_id }}
       deployed_digest: ${{ steps.render.outputs.deployed_digest }}
       deployed_ref: ${{ steps.render.outputs.deployed_ref }}
 
@@ -501,7 +502,7 @@ jobs:
             --data "{\"imageUrl\":\"${deployed_ref}\"}")
 
           deploy_id=$(echo "$response" | jq -r '.id // empty')
-          if [ -z "$deploy_id" ]; then
+          if [[ ! "$deploy_id" =~ ^dep-[A-Za-z0-9-]+$ ]]; then
             echo "::error::Render API did not return a deploy ID."
             exit 1
           fi
@@ -521,6 +522,7 @@ jobs:
                   exit 1
                 fi
                 echo "deployed=true" >> "$GITHUB_OUTPUT"
+                echo "deploy_id=$deploy_id" >> "$GITHUB_OUTPUT"
                 echo "deployed_digest=$target_digest" >> "$GITHUB_OUTPUT"
                 echo "deployed_ref=$deployed_ref" >> "$GITHUB_OUTPUT"
                 exit 0
@@ -542,13 +544,19 @@ jobs:
     needs: [eligibility, deploy]
     if: needs.deploy.result == 'success' && needs.deploy.outputs.deployed == 'true'
     environment: ${{ needs.eligibility.outputs.target_env }}
-    timeout-minutes: 10
+    timeout-minutes: 30
     permissions:
       contents: read
       deployments: write
 
     steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+          sparse-checkout: ops
       - name: Probe /api/health, /api/readyz, and frontend root
+        id: probe
         env:
           APP_URL: ${{ vars.APP_URL }}
         run: |
@@ -559,9 +567,7 @@ jobs:
           fi
           base="${APP_URL%/}"
           for attempt in $(seq 1 12); do
-            if curl --fail --silent --show-error --connect-timeout 10 --max-time 20 "${base}/api/health" >/dev/null && \
-               curl --fail --silent --show-error --connect-timeout 10 --max-time 20 "${base}/api/readyz" >/dev/null && \
-               curl --fail --silent --show-error --connect-timeout 10 --max-time 20 "${base}/" -o /dev/null; then
+            if python -c 'from ops.rollback import healthy; import sys; sys.exit(0 if healthy(sys.argv[1]) else 1)' "$base"; then
               echo "Health, readiness, and frontend checks passed for ${base} (${{ needs.deploy.outputs.deployed_ref }})."
               exit 0
             fi
@@ -569,7 +575,25 @@ jobs:
             sleep 10
           done
           echo "::error::Post-deployment verification failed for ${base}."
+          echo "unhealthy=true" >> "$GITHUB_OUTPUT"
           exit 1
+
+      - name: Automatically restore the preceding verified image on persistent health failure
+        if: >-
+          failure() && !cancelled() && steps.probe.outputs.unhealthy == 'true' &&
+          needs.eligibility.outputs.mode == 'build' &&
+          vars.PB_AUTO_ROLLBACK_ENABLED == 'true' &&
+          vars.RENDER_CD_ENABLED == 'true' && vars.RENDER_IMAGE_DEPLOY_ENABLED == 'true'
+        timeout-minutes: 22
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET_ENV: ${{ needs.eligibility.outputs.target_env }}
+          FAILED_ID: ${{ needs.deploy.outputs.deploy_id }}
+          FAILED_DIGEST: ${{ needs.deploy.outputs.deployed_digest }}
+          APP_URL: ${{ vars.APP_URL }}
+          RENDER_SERVICE_ID: ${{ secrets.RENDER_SERVICE_ID }}
+          RENDER_API_KEY: ${{ secrets.RENDER_API_KEY }}
+        run: python ops/rollback.py
 
       - name: Record verified deployment digest for rollback eligibility
         env:
