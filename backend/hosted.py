@@ -1,15 +1,17 @@
-
 """Public demo entry point. Never mount the private workspace API here."""
 import asyncio
 import logging
 import os
+import re
 import secrets
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 from time import monotonic
 from typing import Literal
+from urllib.parse import urlsplit
 
-from fastapi import FastAPI, HTTPException, Request
+from dotenv import dotenv_values
+from fastapi import APIRouter, FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
@@ -31,10 +33,41 @@ EXPIRING = (
 )
 logger = logging.getLogger("pulsebridge.hosted")
 
-# Only the deployed public Vercel frontend is allowed to call this API.
-ALLOWED_ORIGINS = [
-    "https://pulsebridgefrontend.vercel.app",
-]
+ORIGINS_KEY = "PB_SANDBOX_FRONTEND_ORIGINS"
+
+
+def sandbox_origins() -> list[str]:
+    """Keep hosted browser clients separate from the private workspace's FRONTEND_URL."""
+    value = os.getenv(ORIGINS_KEY)
+    if value is None:
+        env = dotenv_values(Path(__file__).with_name(".env"), interpolate=False)
+        value = env.get(ORIGINS_KEY, "https://pulsebridgefrontend.vercel.app")
+    if not value or not value.strip():
+        return []  # Same-origin deployment.
+
+    origins = []
+    for item in value.split(","):
+        origin = item.strip().removesuffix("/")
+        parsed = urlsplit(origin)
+        host = parsed.hostname or ""
+        local = host in {"localhost", "127.0.0.1"}
+        if (
+            not re.fullmatch(r"[a-zA-Z0-9.-]+", host)
+            or parsed.username is not None
+            or parsed.scheme != "https" and not (local and parsed.scheme == "http")
+            or origin != f"{parsed.scheme}://{parsed.netloc}"
+            or parsed.netloc.endswith(":")
+            or any(c.isspace() for c in origin)
+        ):
+            raise ValueError(f"{ORIGINS_KEY} requires exact HTTPS origins or loopback URLs")
+        port = parsed.port
+        default = 443 if parsed.scheme == "https" else 80
+        normalized = f"{parsed.scheme}://{host}"
+        if port is not None and port != default:
+            normalized += f":{port}"
+        if normalized not in origins:
+            origins.append(normalized)
+    return origins
 
 
 @asynccontextmanager
@@ -88,28 +121,6 @@ async def lifespan(app: FastAPI):
         await client.close()
 
 
-app = FastAPI(lifespan=lifespan, openapi_url=None)
-
-# CORS must be registered before the application handles browser API requests.
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=ALLOWED_ORIGINS,
-    allow_credentials=False,
-    allow_methods=["GET", "POST", "OPTIONS"],
-    allow_headers=["*"],
-)
-
-app.add_exception_handler(
-    StarletteHTTPException,
-    main.handle_http_error,
-)
-app.add_exception_handler(
-    RequestValidationError,
-    main.handle_validation_error,
-)
-
-
-@app.middleware("http")
 async def protect(request: Request, call_next):
     async def dispatch(req):
         try:
@@ -149,15 +160,15 @@ async def protect(request: Request, call_next):
     return response
 
 
-app.include_router(sandbox.router, prefix="/api")
+router = APIRouter()
 
 
-@app.get("/api/health")
+@router.get("/api/health")
 def health():
     return main.health()
 
 
-@app.get("/api/readyz")
+@router.get("/api/readyz")
 async def ready(request: Request):
     store = request.app.state.sandbox_store
     await store.db.command("ping")
@@ -168,7 +179,7 @@ async def ready(request: Request):
     return {"status": "ok"}
 
 
-@app.get("/api/sandbox/status")
+@router.get("/api/sandbox/status")
 async def status(request: Request):
     return {
         "paused": await request.app.state.sandbox_store.paused()
@@ -180,7 +191,7 @@ class Pause(BaseModel):
     paused: StrictBool
 
 
-@app.post("/api/sandbox/pause")
+@router.post("/api/sandbox/pause")
 async def pause(payload: Pause, request: Request):
     supplied = request.headers.get("authorization", "").encode()
 
@@ -208,7 +219,7 @@ async def pause(payload: Pause, request: Request):
     return {"paused": payload.paused}
 
 
-@app.post("/api/sandbox/runs/{run_id}/{action}")
+@router.post("/api/sandbox/runs/{run_id}/{action}")
 async def recover(
     run_id: str,
     action: Literal["replay", "reconcile"],
@@ -226,11 +237,30 @@ async def recover(
     )
 
 
-# Leave API tests independent of the Node build. The deployment image includes dist.
-dist = Path(__file__).resolve().parents[1] / "frontend" / "dist"
-
-if (dist / "walkthrough" / "index.html").is_file():
-    app.mount(
-        "/",
-        StaticFiles(directory=dist, html=True),
+def create_app() -> FastAPI:
+    app = FastAPI(lifespan=lifespan, openapi_url=None)
+    app.add_exception_handler(StarletteHTTPException, main.handle_http_error)
+    app.add_exception_handler(RequestValidationError, main.handle_validation_error)
+    app.middleware("http")(protect)
+    # Register last so errors converted by protect also reach browser clients.
+    # The operator's Authorization header is never needed by the public UI.
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=sandbox_origins(),
+        allow_credentials=False,
+        allow_methods=["GET", "POST"],
+        allow_headers=["Content-Type", main.REQUEST_ID_HEADER, sandbox.SESSION_HEADER],
+        expose_headers=[
+            sandbox.SESSION_HEADER, main.REQUEST_ID_HEADER, "X-Correlation-ID", "Retry-After",
+        ],
     )
+    # Register reset before the generic recovery action and API routes before static files.
+    app.include_router(sandbox.router, prefix="/api")
+    app.include_router(router)
+    dist = Path(__file__).resolve().parents[1] / "frontend" / "dist"
+    if (dist / "walkthrough" / "index.html").is_file():
+        app.mount("/", StaticFiles(directory=dist, html=True))
+    return app
+
+
+app = create_app()
