@@ -1,0 +1,21 @@
+name: pulsebridge-backup
+services:
+  backup:
+    build: ./ops/backup
+    restart: unless-stopped
+    init: true
+    read_only: true
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      PB_BACKUP_DATABASE: ${PB_BACKUP_DATABASE:?Set the private database name}
+      PB_BACKUP_RECIPIENT: ${PB_BACKUP_RECIPIENT:?Set the age public recipient}
+    secrets: [mongo-config]
+    volumes:
+      - type: bind
+        source: ${PB_BACKUP_DIRECTORY:?Set a writable off-host archive directory}
+        target: /archives
+        bind:
+          create_host_path: false
+secrets:
+  mongo-config:
+    file: ${PB_BACKUP_CONFIG:?Set the path of the read-only mongodump YAML credential file}
