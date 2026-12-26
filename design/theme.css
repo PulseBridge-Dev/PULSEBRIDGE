@@ -1,3 +1,10 @@
+/* An original zero with the same advance as Plex. Copying preserves U+0030. */
+@font-face {
+  font-family: PulseZero;
+  src: url(./zero.woff2) format('woff2');
+  unicode-range: U+0030;
+  font-display: swap;
+}
 @font-face {
   font-family: Manrope;
   src: url(./manrope.woff2);
@@ -11,41 +18,49 @@
 }
 :root {
   color-scheme: dark;
-  --background: #101416;
-  --surface: #171d20;
-  --surface-raised: #20292c;
-  --surface-hover: #253136;
-  --foreground: #f1f7f5;
-  --muted: #a4b3b1;
-  --border: #354345;
-  --border-strong: #607674;
+  --type-meta: 0.8125rem;
+  --type-ui: 0.875rem;
+  --type-body: 1rem;
+  --type-heading: 1.375rem;
+  --type-display: clamp(2rem, 3.2vw, 2.75rem);
+  --background: #101616;
+  --surface: #182020;
+  --surface-raised: #202b2a;
+  --surface-hover: #293634;
+  --foreground: #eff7f5;
+  --muted: #a6b9b6;
+  --border: #364745;
+  --border-strong: #657e7a;
   --accent: #63e6cd;
   --accent-foreground: #09211b;
-  --success: #76dda3;
-  --warning: #ffc77d;
-  --danger: #ff9b9b;
-  --mono: Plex, Consolas, monospace;
+  --success: #80dbb1;
+  --warning: #f5c581;
+  --danger: #ff9f92;
+  --mono: PulseZero, Plex, Consolas, monospace;
   font:
-    16px/1.55 Manrope,
+    100%/1.55 Manrope,
     system-ui,
     sans-serif;
-  font-variant-numeric: tabular-nums;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums slashed-zero;
+  overflow-wrap: anywhere;
+  scroll-padding-top: var(--header-clearance, 12px);
 }
 :root[data-mode='light'] {
   color-scheme: light;
-  --background: #f4f7f6;
+  --background: #f3f8f7;
   --surface: #fff;
-  --surface-raised: #eef3f2;
-  --surface-hover: #e4ebe9;
-  --foreground: #14201e;
-  --muted: #526461;
-  --border: #d3deda;
-  --border-strong: #748983;
+  --surface-raised: #edf4f3;
+  --surface-hover: #e2ecea;
+  --foreground: #132220;
+  --muted: #48615d;
+  --border: #cededc;
+  --border-strong: #6d8783;
   --accent: #08715e;
   --accent-foreground: white;
-  --success: #197341;
-  --warning: #935a0c;
-  --danger: #b42332;
+  --success: #146846;
+  --warning: #85500d;
+  --danger: #a32e28;
 }
 :is(:root, .swatch)[data-accent='iris'] {
   --accent: #c5b2ff;
@@ -78,12 +93,17 @@
 :root {
   --accent-wash: color-mix(in srgb, var(--accent) 12%, transparent);
   --focus: var(--accent);
+  --shadow: color-mix(in srgb, var(--accent) 6%, #031a17);
+  --shadow-soft: color-mix(in srgb, var(--shadow) 10%, transparent);
+  --shadow-deep: color-mix(in srgb, var(--shadow) 24%, transparent);
+  --scrim: color-mix(in srgb, var(--shadow) 72%, transparent);
 }
 * {
   box-sizing: border-box;
 }
 body {
   margin: 0;
+  min-height: 100svh;
   background: var(--background);
   color: var(--foreground);
 }
@@ -98,13 +118,11 @@ summary,
 select {
   cursor: pointer;
 }
-button,
-a,
-summary {
-  transition:
-    background-color 0.16s,
-    color 0.16s,
-    transform 0.16s;
+button, .cta, .primary, [role='option'], nav a {
+  white-space: nowrap;
+}
+button, a, summary {
+  transition: transform 160ms cubic-bezier(.2, .7, .3, 1);
 }
 button:active:not(:disabled),
 .cta:active {
@@ -114,12 +132,34 @@ button:active:not(:disabled),
   outline: 2px solid var(--focus);
   outline-offset: 3px;
 }
+:where(code, kbd, samp, pre, .mono, time, input[readonly]) {
+  font-feature-settings: "zero" 1, "tnum" 1;
+}
+:where(img, video) {
+  max-inline-size: 100%;
+  block-size: auto;
+}
+blockquote {
+  margin-inline: 0;
+  hanging-punctuation: first last;
+}
+dialog {
+  max-height: calc(100svh - 24px);
+  overflow: auto;
+  box-shadow: 0 20px 60px var(--shadow-deep);
+}
+dialog::backdrop {
+  background: var(--scrim);
+}
+@media (forced-colors: active) {
+  :focus-visible { outline-color: Highlight; }
+}
 .logo {
   display: inline-flex;
   align-items: center;
   gap: 10px;
   color: var(--foreground);
-  font-size: 21px;
+  font-size: var(--type-heading);
   letter-spacing: -0.05em;
   font-weight: 800;
   text-decoration: none;
@@ -147,7 +187,7 @@ button:active:not(:disabled),
 .appearance select {
   appearance: none;
   background:
-    radial-gradient(circle, var(--accent) 7px, transparent 8px), var(--surface);
+    radial-gradient(circle, var(--accent) 6px, var(--accent-wash) 7.5px, transparent 8px), var(--surface);
   color: transparent;
 }
 .appearance option {
@@ -196,7 +236,7 @@ select[hidden],
   flex: none;
   border-radius: 50%;
   background: var(--accent);
-  box-shadow: inset 0 0 0 1px #0001;
+  box-shadow: inset 0 0 0 1px var(--shadow-soft);
 }
 button.picker-trigger {
   display: inline-flex;
@@ -206,7 +246,7 @@ button.picker-trigger {
   border: 1px solid var(--border);
   border-radius: 11px;
   background: var(--surface-raised);
-  font-size: 14px;
+  font-size: var(--type-ui);
   font-weight: 600;
   padding: 8px 13px;
   min-height: 40px;
@@ -245,19 +285,19 @@ button[role='combobox'][aria-expanded='true'] {
   border: 1px solid var(--border);
   border-radius: 16px;
   box-shadow:
-    0 16px 44px #0003,
-    0 3px 8px #0001;
+    0 16px 44px var(--shadow-deep),
+    0 3px 8px var(--shadow-soft);
   overflow: auto;
   overscroll-behavior: contain;
-  font-size: 14px;
+  font-size: var(--type-ui);
   font-weight: 600;
   text-align: left;
 }
 .picker-heading {
-  font-size: 12px;
+  font-size: var(--type-meta);
   font-weight: 650;
   color: var(--muted);
-  padding: 6px 11px 10px;
+  padding: 6px 12px 10px;
 }
 .picker-list [role='option'] {
   display: flex;

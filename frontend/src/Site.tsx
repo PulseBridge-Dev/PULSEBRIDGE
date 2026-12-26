@@ -48,7 +48,7 @@ function Trace() {
     <section className="trace" aria-label="Workspace connection">
       <header>
         <strong>Workspace connection</strong>
-        <span role="status">{status}</span>
+        <span role="status" data-state={status}>{status}</span>
       </header>
       <div className="workspace-links">
         {steps.map(([title, text, , href], index) => (
@@ -102,19 +102,7 @@ export function Site() {
           {hosted ? 'Run metrics' : 'Workspace ↗'}
         </a>
       </header>
-      <section
-        id="product"
-        onPointerMove={(e) => {
-          if (
-            e.pointerType !== 'mouse' ||
-            matchMedia('(prefers-reduced-motion: reduce)').matches
-          )
-            return
-          const rect = e.currentTarget.getBoundingClientRect()
-          e.currentTarget.style.setProperty('--x', e.clientX - rect.left + 'px')
-          e.currentTarget.style.setProperty('--y', e.clientY - rect.top + 'px')
-        }}
-      >
+      <section id="product">
         <div className="pitch">
           <h1>
             Trace every

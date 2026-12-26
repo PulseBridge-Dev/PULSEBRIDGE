@@ -23,7 +23,7 @@
 .report-switch:first-child { margin-right: auto; }
 .report-switch a {
   padding: 10px 14px;
-  font-size: 14px;
+  font-size: var(--type-ui);
   color: var(--muted);
   border-radius: 10px;
   min-width: 44px;
@@ -33,13 +33,13 @@
 .report-switch a[aria-current] { color: var(--accent); background: var(--accent-wash); }
 .report-caption, .worker-health, .range-note, .report-main > p, .destination-breakdown {
   color: var(--muted);
-  font-size: 13px;
+  font-size: var(--type-meta);
 }
 .report-caption { gap: 4px 10px; }
-.report-main { padding: clamp(16px, 3vw, 26px); }
+.report-main { padding: var(--panel-inset); }
 .report-lead { align-items: flex-start; gap: 6px; }
-.report-lead strong { display: block; font-size: clamp(36px, 5vw, 52px); letter-spacing: -.045em; line-height: 1.3; }
-.report-lead a, .run-overview { font-size: 14px; }
+.report-lead strong { display: block; font-size: var(--type-display); letter-spacing: -.045em; line-height: 1.3; }
+.report-lead a, .run-overview { font-size: var(--type-ui); }
 .outcome-track {
   display: flex;
   gap: 3px;
@@ -68,16 +68,16 @@
   padding: 6px;
   min-height: 44px;
   color: var(--muted);
-  font-size: 14px;
+  font-size: var(--type-ui);
   border-radius: 8px;
 }
 .report-counts a { color: var(--foreground); }
 .report-counts a:hover { color: var(--accent); }
 .report-counts span { width: 9px; height: 9px; border-radius: 50%; flex-shrink: 0; }
 .report-counts strong { margin-left: auto; }
-.report-facts { border-top: 1px solid var(--border); padding: 18px clamp(16px,3vw,26px); margin: 0; gap: 18px; }
-.report-facts dt { font-size: 13px; color: var(--muted); }
-.report-facts dd { margin: 3px 0 0; font-size: 20px; font-weight: 700; }
+.report-facts { border-top: 1px solid var(--border); padding: 18px var(--panel-inset); margin: 0; gap: 18px; }
+.report-facts dt { font-size: var(--type-meta); color: var(--muted); }
+.report-facts dd { margin: 3px 0 0; font-size: var(--type-heading); font-weight: 700; }
 .worker-health { gap: 5px 12px; }
 .worker-health strong { color: var(--foreground); }
 .worker-health[data-worker='running'] strong { color: var(--success); }
@@ -94,9 +94,10 @@
   .report-facts { row-gap: 14px; }
   .report-tools .report-switch:first-child { margin-right: 0; }
   .report-tools { justify-content: space-between; }
+  .report-tools button { padding-inline: 12px; }
   .report-switch a { padding: 10px; min-height: 44px; }
-  .report-counts > * { font-size: 13px; }
-  .destination-breakdown table { font-size: 12px; }
+  .report-counts > * { font-size: var(--type-meta); }
+  .destination-breakdown table { font-size: var(--type-meta); }
 }
 @media (max-width: 440px) {
   .report-tools .report-switch:first-child { width: 100%; }
