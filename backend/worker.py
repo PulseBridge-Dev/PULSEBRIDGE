@@ -17,7 +17,7 @@ from pymongo import ReturnDocument
 from pymongo.errors import PyMongoError
 from pymongo.write_concern import WriteConcern
 
-from . import db, workspace
+from . import db, workspace, telemetry
 from .provision import Target, managed_id
 from .retry import RetryPlan, plan_retry
 
@@ -59,7 +59,7 @@ async def record_heartbeat(
         )
         return True
     except (PyMongoError, OSError) as exc:
-        logger.warning("Worker heartbeat update failed worker_id=%s: %s", worker_id, type(exc).__name__)
+        telemetry.emit("worker.heartbeat_failed", level=logging.WARNING, error_type=type(exc).__name__)
         return False
 
 
@@ -101,7 +101,7 @@ def send(url, raw, operation, event_id, hosts, attempt_id):
         conn.close()
 
 
-async def process(database, project, cipher, hosts, transport=send):
+async def process(database, project, cipher, hosts, transport=send, *, tracing=None):
     now = utc_now()
     token = uuid4().hex
     # Persist the public correlation ID atomically with the private lease token.
@@ -120,6 +120,12 @@ async def process(database, project, cipher, hosts, transport=send):
     )
     if not job:
         return False
+    with telemetry.delivery(tracing or telemetry.trace.get_tracer_provider()) as span:
+        span.set_attribute("delivery.attempt_id", job["attempt_id"])
+        return await _process_claim(database, project, cipher, hosts, transport, job, token)
+
+
+async def _process_claim(database, project, cipher, hosts, transport, job, token):
     owner = {"_id": job["_id"], "project_id": project, "lease": token, "status": "sending"}
     release = {"lease": "", "lease_until": ""}
     delivery = await database.deliveries.find_one({"_id": job["aggregate_id"], "project_id": project})
@@ -226,6 +232,7 @@ async def process(database, project, cipher, hosts, transport=send):
                 raise RuntimeError("Delivery generation changed")
     async with database.client.start_session() as session:
         await session.with_transaction(finish, write_concern=WriteConcern("majority"))
+    telemetry.emit("delivery.processed", attempt_id=job["attempt_id"], outcome=outcome, trigger=trigger)
     return True
 
 
@@ -238,16 +245,18 @@ async def run():
     project = workspace.configured_project() or managed_id(key)
     worker_id = os.getenv("PB_WORKER_ID", "").strip() or f"wrk_{uuid4().hex[:12]}"
     client = db.create_mongo_client(settings.uri)
+    tracing = telemetry.provider("pulsebridge-worker")
     try:
         database = client[settings.database]
         await db.ping_database(client)
         cipher = Fernet(key)
         while True:
             await record_heartbeat(database, worker_id, project, status="running")
-            if not await process(database, project, cipher, hosts):
+            if not await process(database, project, cipher, hosts, tracing=tracing):
                 await asyncio.sleep(3)
     finally:
         await client.close()
+        await asyncio.to_thread(tracing.shutdown)
 
 
 if __name__ == "__main__":

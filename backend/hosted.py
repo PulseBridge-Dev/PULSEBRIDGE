@@ -3,7 +3,6 @@ import asyncio
 import logging
 import os
 import re
-import secrets
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 from time import monotonic
@@ -19,7 +18,7 @@ from pydantic import BaseModel, ConfigDict, StrictBool
 from pymongo.errors import PyMongoError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from . import db, main, sandbox
+from . import db, main, sandbox, operator_hash, telemetry
 from .sandbox_worker import CONTROL, WorkerSandbox
 
 DATABASE = "pulsebridge_sandbox"
@@ -74,14 +73,14 @@ def sandbox_origins() -> list[str]:
 async def lifespan(app: FastAPI):
     uri = os.environ["PB_SANDBOX_MONGODB_URI"].strip()
     secret = os.environ["PB_SANDBOX_SECRET"].encode()
-    admin = os.environ["PB_SANDBOX_ADMIN_TOKEN"].encode()
-
-    if not uri or min(len(secret), len(admin)) < 32 or secret == admin:
+    if not uri or len(secret) < 32:
         raise RuntimeError(
             "Set a dedicated sandbox URI and two distinct secrets "
             "of at least 32 bytes."
         )
 
+    app.state.admin_hash = await asyncio.to_thread(operator_hash.configured_hash, secret)
+    app.state.admin_slots = asyncio.Semaphore(2)
     sandbox._sandbox_limits()
 
     # Cold SRV discovery and replica selection can outlast a single TCP connection.
@@ -106,8 +105,9 @@ async def lifespan(app: FastAPI):
         await store.prepare()
 
         app.state.sandbox_store = store
-        app.state.authorization = b"Bearer " + admin
 
+        app.state.tracing = telemetry.provider("pulsebridge-sandbox")
+        store.tracing = app.state.tracing
         task = asyncio.create_task(store.work())
 
         try:
@@ -116,6 +116,7 @@ async def lifespan(app: FastAPI):
             task.cancel()
             with suppress(asyncio.CancelledError):
                 await task
+            await asyncio.to_thread(app.state.tracing.shutdown)
 
     finally:
         await client.close()
@@ -149,13 +150,6 @@ async def protect(request: Request, call_next):
         "frame-ancestors 'none'; "
         "base-uri 'none'"
     )
-
-    if response.status_code >= 400 and request.url.path.startswith("/api/"):
-        logger.warning(
-            "sandbox status=%s request_id=%s",
-            response.status_code,
-            request.state.request_id,
-        )
 
     return response
 
@@ -193,13 +187,12 @@ class Pause(BaseModel):
 
 @router.post("/api/sandbox/pause")
 async def pause(payload: Pause, request: Request):
-    supplied = request.headers.get("authorization", "").encode()
-
-    if not secrets.compare_digest(
-        request.app.state.authorization,
-        supplied,
-    ):
+    scheme, _, token = request.headers.get("authorization", "").partition(" ")
+    if scheme.lower() != "bearer" or not 32 <= len(token) <= 512:
         raise HTTPException(403)
+    async with request.app.state.admin_slots:
+        if not await asyncio.to_thread(operator_hash.matches, request.app.state.admin_hash, token.encode()):
+            raise HTTPException(403)
 
     store = request.app.state.sandbox_store
 
@@ -210,11 +203,7 @@ async def pause(payload: Pause, request: Request):
 
     store.wake.set()
 
-    logger.warning(
-        "sandbox paused=%s request_id=%s",
-        payload.paused,
-        request.state.request_id,
-    )
+    telemetry.emit("sandbox.pause", paused=payload.paused, request_id=request.state.request_id)
 
     return {"paused": payload.paused}
 
@@ -226,7 +215,7 @@ async def recover(
     request: Request,
 ):
     session = sandbox._require_session_hash(
-        request.headers.get(sandbox.SESSION_HEADER)
+        sandbox.session_value(request)
     )
 
     return await request.app.state.sandbox_store.recover(
@@ -239,9 +228,13 @@ async def recover(
 
 def create_app() -> FastAPI:
     app = FastAPI(lifespan=lifespan, openapi_url=None)
+    app.state.api_timeout = telemetry.deadline()
+    app.state.tracing = telemetry.trace.get_tracer_provider()
     app.add_exception_handler(StarletteHTTPException, main.handle_http_error)
     app.add_exception_handler(RequestValidationError, main.handle_validation_error)
     app.add_middleware(main.performance.ReadCompression)
+    app.add_middleware(telemetry.ApiDeadline, error=main.error_response)
+    app.add_middleware(main.guards.ApiGuard, error=main.error_response, prefix="/api")
     app.middleware("http")(protect)
     # Register last so errors converted by protect also reach browser clients.
     # The operator's Authorization header is never needed by the public UI.
@@ -252,7 +245,7 @@ def create_app() -> FastAPI:
         allow_methods=["GET", "POST"],
         allow_headers=["Content-Type", main.REQUEST_ID_HEADER, sandbox.SESSION_HEADER],
         expose_headers=[
-            sandbox.SESSION_HEADER, main.REQUEST_ID_HEADER, "X-Correlation-ID", "Retry-After",
+            sandbox.SESSION_HEADER, main.REQUEST_ID_HEADER, "X-Correlation-ID", "Retry-After", "X-Trace-ID",
         ],
     )
     # Register reset before the generic recovery action and API routes before static files.

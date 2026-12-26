@@ -12,7 +12,7 @@ from cryptography.fernet import Fernet
 from fastapi import HTTPException
 from pymongo.write_concern import WriteConcern
 
-from . import intake, sandbox, schemas, worker, workspace
+from . import intake, sandbox, schemas, worker, workspace, telemetry
 from .replay_store import MongoReplayStore
 
 PROJECT = "proj_sandbox"
@@ -25,6 +25,7 @@ logger = logging.getLogger("pulsebridge.sandbox")
 
 class WorkerSandbox:
     def __init__(self, database, secret: bytes):
+        self.tracing = None
         self.db = database
         key = base64.urlsafe_b64encode(hmac.digest(secret, b"payload", "sha256"))
         self.source = intake.Source(
@@ -201,13 +202,13 @@ class WorkerSandbox:
                                                   status="paused" if paused else "running")
                     heartbeat = monotonic() + 15
                 busy = not paused and await worker.process(
-                    self.db, PROJECT, self.source.cipher, set(), transport=self.receive,
+                    self.db, PROJECT, self.source.cipher, set(), transport=self.receive, tracing=self.tracing,
                 )
                 self.last_tick = monotonic()
                 if busy:
                     continue
             except Exception as exc:
-                logger.error("Sandbox worker error type=%s", type(exc).__name__)
+                telemetry.emit("sandbox.worker_error", level=logging.ERROR, error_type=type(exc).__name__)
             try:
                 await asyncio.wait_for(self.wake.wait(), 3)
             except TimeoutError:
