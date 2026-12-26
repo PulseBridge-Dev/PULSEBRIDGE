@@ -1,3 +1,4 @@
+import { Skeleton } from './Skeleton'
 import { useEffect, useRef, useState } from 'react'
 import { deliveryStatusLabels, type AttemptSummary, type DeliveryStatus, type EventSummary } from './events'
 import { api } from './api'
@@ -125,7 +126,7 @@ function EventCard({
   event: EventDetail
   offset: number
   standalone: boolean
-  onReviewReplay: (event: EventDetail, delivery: DeliveryRecord) => void
+  onReviewReplay?: (event: EventDetail, delivery: DeliveryRecord) => void
 }) {
   const delivered = event.deliveries.filter(
     (delivery) => delivery.status === 'delivered',
@@ -218,7 +219,7 @@ function EventCard({
                 </p>
               </div>
             )}
-            {canReview && (
+              {canReview && onReviewReplay && (
               <div className="delivery-actions">
                 <button
                   type="button"
@@ -298,18 +299,20 @@ function useEventListPosition() {
   return { selectedId, setSelectedId, status, setStatus, cursors, setCursors, search, setSearch }
 }
 
-export function EventExplorer({ eventId }: { eventId?: string }) {
+export function EventExplorer({ eventId, canReplay }: { eventId?: string; canReplay: boolean }) {
   const position = useEventListPosition()
   return (
     <EventResults
       key={eventId === undefined ? 'list' + (eventWindow().since ?? '') : 'detail-' + eventId}
       eventId={eventId}
       position={position}
+      canReplay={canReplay}
     />
   )
 }
 
-function EventResults({ eventId, position }: {
+function EventResults({ eventId, position, canReplay }: {
+  canReplay: boolean
   eventId?: string
   position: ReturnType<typeof useEventListPosition>
 }) {
@@ -703,8 +706,7 @@ function EventResults({ eventId, position }: {
         </div>
       )}
       {loading ? (
-        standalone ? <p role="status">Loading event details…</p>
-          : <div className="event-placeholder" aria-hidden="true" />
+        <Skeleton label={standalone ? 'Loading event details' : 'Loading events'} />
       ) : missing ? (
         <div className="card detail-message" role="status">
           <h2>Event not found</h2>
@@ -719,7 +721,7 @@ function EventResults({ eventId, position }: {
           <button className="cta" onClick={refreshResults}>Try again</button>
         </div>
       ) : !selected ? (
-        <div className="card connection" role="status">
+        <div className="card pb-empty" role="status">
           {page > 1 ? (
             <>
               <h2>No older events</h2>
@@ -782,7 +784,7 @@ function EventResults({ eventId, position }: {
               event={selected}
               offset={clockOffset}
               standalone={standalone}
-              onReviewReplay={openReviewReplay}
+              onReviewReplay={canReplay ? openReviewReplay : undefined}
             />
           </div>
         </>

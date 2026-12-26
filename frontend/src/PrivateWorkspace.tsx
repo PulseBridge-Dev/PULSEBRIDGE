@@ -1,8 +1,9 @@
+import { Skeleton } from './Skeleton'
 import { ClerkProvider, SignInButton, SignUpButton, UserButton, useAuth } from '@clerk/react'
 import { useEffect, useState, type ReactNode } from 'react'
 import { api, bindSession } from './api'
 import { Appearance, Brand } from './Site'
-import { Workspace } from './Workspace'
+import { Workspace, type Role } from './Workspace'
 import './private.css'
 
 function Entry({ children, account }: { children: ReactNode; account?: ReactNode }) {
@@ -24,7 +25,7 @@ function Session({ page }: { page: string }) {
       history.replaceState(history.state, '', '/' + location.hash)
   }, [isSignedIn])
   const [attempt, retry] = useState(0)
-  const [check, setCheck] = useState<{ id: string; state: 'member' | 'waiting' | 'error' }>()
+  const [check, setCheck] = useState<{ id: string; state: Role | 'waiting' | 'error' }>()
 
   useEffect(() => {
     if (!isSignedIn || !sessionId) return
@@ -38,7 +39,8 @@ function Session({ page }: { page: string }) {
         if (!result.ok) throw new Error()
         const data = await result.json()
         if (data.user_id !== userId || typeof data.project_access !== 'boolean') throw new Error()
-        if (!signal.aborted) setCheck({ id: sessionId!, state: data.project_access ? 'member' : 'waiting' })
+        if (data.project_access && !['owner', 'operator', 'viewer'].includes(data.role)) throw new Error()
+        if (!signal.aborted) setCheck({ id: sessionId!, state: data.project_access ? data.role : 'waiting' })
       } catch {
         if (!signal.aborted) setCheck({ id: sessionId!, state: 'error' })
       }
@@ -49,7 +51,7 @@ function Session({ page }: { page: string }) {
 
   const status = check?.id === sessionId ? check?.state : undefined
   useEffect(() => {
-    if (status !== 'member') return
+    if (!status || status === 'waiting' || status === 'error') return
     const invalidate = () => setCheck({ id: sessionId!, state: 'error' })
     window.addEventListener('pb:session-check', invalidate)
     return () => window.removeEventListener('pb:session-check', invalidate)
@@ -67,8 +69,9 @@ function Session({ page }: { page: string }) {
       </SignUpButton>
     </section>
   </Entry>
-  if (!isLoaded || !status) return <Entry><p role="status">Checking your session…</p></Entry>
-  if (status === 'member') return <Workspace key={sessionId} page={page} account={<UserButton />} />
+  if (!isLoaded || !status) return <Entry><Skeleton label="Checking your session" compact /></Entry>
+  if (status !== 'waiting' && status !== 'error')
+    return <Workspace key={sessionId} page={page} account={<UserButton />} role={status} />
   const waiting = status === 'waiting'
   return <Entry account={<UserButton />}>
     <section className="private-notice" aria-live="polite">

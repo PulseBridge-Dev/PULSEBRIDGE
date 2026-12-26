@@ -1,3 +1,4 @@
+import { Skeleton } from './Skeleton'
 import { useEffect, useState, type FormEvent } from 'react'
 import { api } from './api'
 import './sources.css'
@@ -47,7 +48,7 @@ function RetryOptions({ id }: { id: number }) {
   )
 }
 
-export function Sources() {
+export function Sources({ canManage }: { canManage: boolean }) {
   const [data, setData] = useState<Workspace>()
   const [failed, setFailed] = useState(false)
   const [refresh, setRefresh] = useState(0)
@@ -82,7 +83,7 @@ export function Sources() {
   }, [refresh, pages])
 
   async function save(body?: object) {
-    if (busy) return
+    if (busy || !canManage) return
     setBusy(true)
     setError('')
     try {
@@ -139,9 +140,10 @@ export function Sources() {
     </section>
   )
 
+  if (!data && !failed) return <Skeleton label="Loading sources" />
   if (!data || failed) return (
     <div className="card connection"><div className="card-heading" role="status">
-      <h2>{failed ? 'Sources unavailable' : 'Loading sources…'}</h2>
+      <h2>Sources unavailable</h2>
       {failed && <button className="cta" onClick={() => setRefresh(n => n + 1)}>Try again</button>}
     </div></div>
   )
@@ -154,7 +156,8 @@ export function Sources() {
             <h2>{data.project_name || data.project || 'No sources configured'}</h2>
             <p>{data.project ? 'Manage incoming webhooks and their destinations.' : 'Create your project and connect its first webhook.'}</p>
           </div>
-          {!editing && !rotate && <button className="primary" onClick={() => { setEditing(true); setError('') }}>
+          {!canManage && <p>Only the owner can add sources or rotate signing keys.</p>}
+          {canManage && !editing && !rotate && <button className="primary" onClick={() => { setEditing(true); setError('') }}>
             {data.project ? 'Add source' : 'Connect a source'}
           </button>}
         </div>
@@ -184,7 +187,11 @@ export function Sources() {
           <button type="button" className="cta" disabled={busy} onClick={() => { setEditing(false); setTargets([0]); setError('') }}>Cancel</button>
         </div>
       </form>}
-      <div className="sources">
+      {data.project && !editing && !loading && !data.sources.length && <p className="card pb-empty" role="status">
+        {pages.length > 1 ? 'No more sources. Choose Previous to go back.'
+          : canManage ? 'Choose Add source to receive your first webhook.' : 'Ask the owner to connect a webhook source.'}
+      </p>}
+      <div className="sources" aria-busy={loading}>
         {data.sources.map(source => (
           <article className="card source-info" key={source.id}>
             <header><h2>{source.name}</h2><span>{source.configured ? 'Signing configured' : 'Inactive'}</span></header>
@@ -199,7 +206,7 @@ export function Sources() {
               <p>POST JSON containing event_type. Set X-PB-Event-ID to a stable ID and X-PB-Timestamp to Unix seconds within five minutes of server time.</p>
               <p>Set X-PB-Signature to the lowercase hex HMAC-SHA256 of the timestamp, a dot, the ID, a dot and the exact body bytes. Preserve the ID and bytes on retries.</p>
             </details>
-            {source.managed && !editing && !rotate && <button className="cta" onClick={() => setRotate(source.id)}>Rotate secret</button>}
+            {canManage && source.managed && !editing && !rotate && <button className="cta" onClick={() => setRotate(source.id)}>Rotate secret</button>}
             {rotate === source.id && <>
               <p>The current key will stop working immediately. Update your sender after rotating.</p>
               {error && <p role="alert">{error}</p>}

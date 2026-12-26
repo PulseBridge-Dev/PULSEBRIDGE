@@ -4,7 +4,7 @@ import { SandboxRunner } from './SandboxRunner'
 import { api, hosted } from './api'
 import { Appearance, Brand } from './Site'
 import { EventExplorer } from './EventExplorer'
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 
 type Health = 'checking' | 'ready' | 'offline'
 
@@ -14,7 +14,9 @@ const statusLabels: Record<Health, string> = {
   offline: 'Connection unavailable',
 }
 
-export function Workspace({ page, account }: { page: string; account?: ReactNode }) {
+export type Role = 'owner' | 'operator' | 'viewer'
+
+export function Workspace({ page, account, role }: { page: string; account?: ReactNode; role?: Role }) {
   const [health, setHealth] = useState<Health>('checking')
   const [checks, setChecks] = useState(0)
 
@@ -49,6 +51,18 @@ export function Workspace({ page, account }: { page: string; account?: ReactNode
     void checkHealth()
     return () => controller.abort()
   }, [checks])
+
+  const heading = useRef<HTMLHeadingElement>(null)
+  useLayoutEffect(() => {
+    const title = heading.current
+    if (!title) return
+    title.focus({ preventScroll: true })
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return
+    const animation = title.parentElement?.animate(
+      [{ opacity: 0.65 }, { opacity: 1 }], { duration: 180, easing: 'ease-out' },
+    )
+    return () => animation?.cancel()
+  }, [page])
 
   const eventId = page.startsWith('events/') ? page.slice('events/'.length) : undefined
   const sources = page === 'sources'
@@ -87,12 +101,12 @@ export function Workspace({ page, account }: { page: string; account?: ReactNode
       </header>
       <main>
         <div className="split">
-          <span>{sandbox || simulated ? 'Public demo' : 'Private workspace'}</span>
+          <span>{sandbox || simulated ? 'Public demo' : 'Private workspace · ' + role}</span>
           <span className={'status ' + health} role="status">
             {statusLabels[health]}
           </span>
         </div>
-        <h1>{overview ? 'Overview' : sources ? 'Sources' : sandbox ? 'Sandbox' : eventTitle}</h1>
+        <h1 ref={heading} tabIndex={-1}>{overview ? 'Overview' : sources ? 'Sources' : sandbox ? 'Sandbox' : eventTitle}</h1>
         {eventId === undefined && (
           <p>
             {overview
@@ -150,11 +164,12 @@ export function Workspace({ page, account }: { page: string; account?: ReactNode
             </section>}
           </>
         ) : sources ? (
-          <Sources />
+          <Sources canManage={role === 'owner'} />
         ) : sandbox ? (
           <SandboxRunner />
         ) : (
-          <EventExplorer key={params.get('since') ?? 'all'} eventId={eventId} />
+          <EventExplorer key={params.get('since') ?? 'all'} eventId={eventId}
+            canReplay={role === 'owner' || role === 'operator'} />
         )}
 
         {!hosted && overview && <a className="jump" href="#sources">Configure sources and destinations</a>}
