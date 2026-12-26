@@ -20,11 +20,11 @@ from starlette.exceptions import HTTPException
 
 if __package__:
     from . import db as mongo_db_module
-    from . import identity, intake, schemas, workspace, provision, sandbox
+    from . import identity, intake, schemas, workspace, provision, sandbox, performance
     from .replay_store import InMemoryReplayStore, MongoReplayStore, ReplayStore
 else:  # uvicorn main:app --app-dir backend
     import db as mongo_db_module
-    import identity, intake, schemas, workspace, provision, sandbox
+    import identity, intake, schemas, workspace, provision, sandbox, performance
     from replay_store import InMemoryReplayStore, MongoReplayStore, ReplayStore
 
 CLIENT_TRACE = re.compile(r"[A-Za-z0-9._-]{1,128}")
@@ -149,10 +149,13 @@ def create_app(
                         raise RuntimeError("Configured project was not found in MongoDB")
                     application.state.replay_store = MongoReplayStore(database, project)
                     application.state.sources.update(await intake.configured_sources(database, project))
+            application.state.metrics_cache = performance.open_cache()
             yield
         finally:
             if client is not None:
                 await client.close()
+            if application.state.metrics_cache is not None:
+                await application.state.metrics_cache.aclose()
 
     application = FastAPI(
         title="PulseBridge",
@@ -169,6 +172,7 @@ def create_app(
         return error_response(request, 503, "STORAGE_UNAVAILABLE", "Database unavailable.")
 
     application.state.setup_key = None
+    application.state.metrics_cache = None
     application.state.project = None
     application.state.sources = {}
     application.state.mongo_client = None
@@ -182,6 +186,7 @@ def create_app(
 
     origins = frontend_origins()
     application.state.frontend_origins = origins
+    application.add_middleware(performance.ReadCompression)
     application.add_middleware(
         CORSMiddleware,
         allow_origins=origins,

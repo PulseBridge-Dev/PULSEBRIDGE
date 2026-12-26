@@ -4,3 +4,6 @@ pymongo==4.11.3
 python-dotenv==1.1.0
 cryptography==51.0.1
 PyJWT[crypto]==2.15.1
+redis==8.2.1
+starlette-compress==3.0.4
+brotli==1.2.1

@@ -241,6 +241,7 @@ def create_app() -> FastAPI:
     app = FastAPI(lifespan=lifespan, openapi_url=None)
     app.add_exception_handler(StarletteHTTPException, main.handle_http_error)
     app.add_exception_handler(RequestValidationError, main.handle_validation_error)
+    app.add_middleware(main.performance.ReadCompression)
     app.middleware("http")(protect)
     # Register last so errors converted by protect also reach browser clients.
     # The operator's Authorization header is never needed by the public UI.
