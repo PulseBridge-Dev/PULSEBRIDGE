@@ -4,36 +4,36 @@ Luminous SaaS · PulseBridge edition · 17 December 2026
 
 Use this guide for the React site, the local workspace and the standalone recovery demo. The product helps an operator answer three questions. Which receivers accepted the event? What happened on each attempt? Can I retry one delivery safely?
 
-[Product preview](design/screenshots/product.png) · [Dashboard](design/screenshots/overview.png) · [Mobile](design/screenshots/mobile.png) · [Replay review](design/screenshots/replay-blocked.png)
+[Shared link preview](design/preview.png) · [Interactive walkthrough](design/index.html)
 
 ## Entry points and ownership
 
 | Surface | Implementation | Data and behavior |
 | --- | --- | --- |
-| Product page at / | [Site.tsx](frontend/src/Site.tsx) | Select one of three receivers in a sample trace. Follow the incident into the demo. |
-| Local workspace at /#overview | [Workspace.tsx](frontend/src/Workspace.tsx) | Check FastAPI through GET /api/healthz. Show checking, connected or unavailable. Retry and API docs remain accessible. |
-| Local events at /#events | [EventExplorer.tsx](frontend/src/EventExplorer.tsx) | Expand a destination to see HTTP outcomes, UTC timestamps, durations and evidence from the [shared fixture](frontend/src/fixtures/day3-event.json). |
-| Sandbox at /demo/index.html | [Standalone demo](design/index.html) and [behavior](design/app.js) | Sample dashboard, search, status filter, incidents, destinations, test events, replay review, reset and pilot draft. Works directly from disk too. |
+| Product page at / | [Site.tsx](frontend/src/Site.tsx) | Show connection readiness and three links to the relevant workspace or sandbox tasks. |
+| Local workspace at /#overview | [Workspace.tsx](frontend/src/Workspace.tsx) | Check readiness through GET /api/readyz. Keep the connection check and API docs accessible. |
+| Local events at /#events | [EventExplorer.tsx](frontend/src/EventExplorer.tsx) | Expand a destination to see HTTP outcomes, UTC timestamps, durations and evidence from the project API. |
+| Walkthrough at /walkthrough/ | [Standalone demo](design/index.html) and [behavior](design/app.js) | Sample dashboard, search, status filter, incidents, destinations, test events, replay review, reset and pilot draft. Works directly from disk too. |
 
-Vite packages the standalone demo from an explicit file list in [vite.config.ts](frontend/vite.config.ts). When adding a public asset, include it in that list. Use the repository root as the build context. The shared [tokens and fonts](design/theme.css) and [appearance controls](design/theme.js) serve both interfaces. Keep surface-specific styles in [the site stylesheet](frontend/src/styles.css) or [the demo stylesheet](design/style.css).
+The sandbox build copies the standalone demo using [walkthrough.mjs](frontend/walkthrough.mjs). Include any new public asset in that list and the Docker build context. Use the repository root as the build context. The shared [tokens and fonts](design/theme.css) and [appearance controls](design/theme.js) serve both interfaces. Keep surface-specific styles in [the site stylesheet](frontend/src/styles.css) or [the demo stylesheet](design/style.css).
 
 ## Visual language
 
-Graphite provides a neutral background for operational data. Reserve accent light for the selected action, current navigation item, pulse mark and product trace. In the workspace, rely on borders and alignment. Keep the chart legible without motion. Use green for confirmed success, amber for uncertainty and red for confirmed rejection. Always include the outcome in text.
+Use teal-tinted graphite for all neutral surfaces and text. Reserve accent light for the selected action, current navigation item, pulse mark and product trace. In the workspace, rely on borders and alignment. Keep the chart legible without motion. Use mint for confirmed success, amber for uncertainty and coral for confirmed rejection. Always include the outcome in text.
 
 | Role | Dark | Light |
 | --- | --- | --- |
-| Canvas | #101416 | #F4F7F6 |
-| Surface | #171D20 | #FFFFFF |
-| Raised | #20292C | #EEF3F2 |
-| Hover | #253136 | #E4EBE9 |
-| Primary text | #F1F7F5 | #14201E |
-| Secondary text | #A4B3B1 | #526461 |
-| Divider | #354345 | #D3DEDA |
-| Interactive border | #607674 | #748983 |
-| Success | #76DDA3 | #197341 |
-| Warning | #FFC77D | #935A0C |
-| Danger | #FF9B9B | #B42332 |
+| Canvas | #101616 | #F3F8F7 |
+| Surface | #182020 | #FFFFFF |
+| Raised | #202B2A | #EDF4F3 |
+| Hover | #293634 | #E2ECEA |
+| Primary text | #EFF7F5 | #132220 |
+| Secondary text | #A6B9B6 | #48615D |
+| Divider | #364745 | #CEDEDC |
+| Interactive border | #657E7A | #6D8783 |
+| Success | #80DBB1 | #146846 |
+| Warning | #F5C581 | #85500D |
+| Danger | #FF9F92 | #A32E28 |
 
 | Accent | Dark | Light |
 | --- | --- | --- |
@@ -48,15 +48,20 @@ Use #09211B on dark-mode solid accents and white on light-mode solid accents. Ti
 ### Typography and geometry
 
 - Use locally hosted Manrope for headings and controls. Use IBM Plex Mono for IDs, timing, HTTP results and measurements. Retain the font licenses alongside the WOFF2 files.
-- Set the desktop headline at 48–84 px with tight tracking and 1.045 line height. Use 16–19 px for public copy, 14 px for the operational interface and 12–13 px for metadata. Keep explanatory text under 65 characters per line where possible.
+- Use the five shared size roles. Metadata is 13 px, controls 14 px, body 16 px and headings 22 px at default zoom. Display text scales by surface. Use at least medium weight for small Manrope text. Keep explanatory text under 65 characters per line where possible.
+- Use PulseZero for U+0030 in monospace strings. It shares the Plex advance and preserves the original character when copied. Keep long event IDs and filenames legible by allowing only the leading segment to shrink with an ellipsis. Reserve the suffix for a distinguishing ID or version and extension. Expose the full value in the detail view.
 - Use a 4 px spacing scale. Group related controls with 8–12 px gaps. Leave 16–24 px between panels. Use thin borders, 12 px control corners, 16 px dashboard panels and 20–22 px dialogs and product frames.
-- Keep the public container within 1240 px. Stack the split hero at 920 px. The operational rail starts at 248 px, collapses to icons and moves into a modal drawer at 900 px. Stack dashboard panels at 750 px. On narrow event tables, prioritize event identity and outcome. Open the event for the full record.
+- Keep the public container within 1240 px and the project header and content within 1040 px. Stack the split hero at 920 px. The operational rail starts at 248 px, collapses to icons and moves into a modal drawer at 900 px. Stack dashboard panels at 750 px. On narrow event tables, prioritize event identity and outcome. Open the event for the full record.
 
 ## Interaction rules
 
-**Product preview.** Show one source and three connected receivers. The sample starts on the unresolved CRM delivery. Each selectable receiver exposes its result, duration and summary. Use the same fixture as Events. Keep decorative light behind the content and outside the hit targets.
+**Product preview.** Align hero copy, workflow and FAQ on a shared two-column grid. Center the grouped readiness panel in the second column. Reset to one column on mobile. Keep page headings and panel edges aligned. Give all peers the same inset so selection fills extend beyond the label without moving it.
 
-**Navigation and motion.** Use a floating header with current-section feedback and native hash navigation. Keep the workflow introduction in view while reading the three steps on desktop. The pointer lights a dotted CSS pattern. SVG strokes briefly show the direction of delivery. Use short transitions and a maximum 2 px hover lift. With reduced motion, disable travel, entrance animation, pointer tracking and sticky workflow panels. All evidence remains visible.
+**Link previews.** Put descriptive titles, descriptions, Open Graph tags and large-image cards in both HTML entry points. The shared 1200 × 630 PNG shows only synthetic results. The standalone site uses the supplied Render origin. For another host, set `PULSEBRIDGE_PUBLIC_URL` to the public HTTPS origin before building the frontend or pass it as a Docker build argument. Update the standalone HTML too if moving its independent deployment.
+
+**Navigation and motion.** Keep navigation in normal flow on small phones. Use svh for full-height surfaces. Animate whole groups with opacity and transforms. Keep overlapping children opaque within the fading group. Check the 24 fps minimum on target devices and honor reduced motion. Use eased opacity stops on fades and tint shadows with the surface and accent. Avoid pointer-driven repaints.
+
+**Content edges.** Keep action labels on one line and move entire controls onto another row when needed. Wrap long links and identifiers inside their panels. Give keyboard focus enough room, including inside clipped frames. State urgent actions and deadlines in text. Hang opening punctuation outside the text edge in quotations. When adding swappable images, reserve their dimensions and decode the next image before replacing the current one.
 
 **Recovery.** Preserve the difference between one event, each destination delivery and each HTTP attempt. Keep successful destinations untouched. Retain prior attempts after queuing a replay.
 
@@ -74,15 +79,15 @@ Use #09211B on dark-mode solid accents and white on light-mode solid accents. Ti
 ## Design acceptance test
 
 1. Run the [local startup instructions](README.md). Compare the hero at 1440, 1024, 768, 390 and 320 px. Check keyboard navigation, text wrapping, focus and reduced motion.
-2. Select Orders API, Team Chat and CRM. Expect 204, 200 and timeout respectively. Follow the CRM incident and verify that Queue replay stays disabled. Press Escape.
+2. Open the walkthrough, inspect the CRM timeout and verify that Queue replay stays disabled. Press Escape.
 3. Open the rejection. Enter a repair reason, queue one simulated replay and check receipt rpl_103. Reset and verify both incidents return.
 4. Change the chart to seven days, send a test event and search for evt_105. Check status filters, a zero-match search and reset. Open the mobile drawer and close it with Escape.
-5. Switch mode and accent, refresh and check chart colours and labels. Confirm both fonts load in development and in the production build.
+5. Switch mode and accent, refresh and check chart colours and labels. Confirm Manrope, Plex and PulseZero load in development and in the production build.
 6. Stop and restart the local API. Check unavailable and recovery states. Sample events must stay readable offline.
 
 ## Release boundaries
 
-The pilot has no published paid plans, customer endorsements or verified connector catalog. Add billing controls, proof or integrations only when backed by real offers and working destinations. Keep sample data clearly labeled. Live ingestion, persistent audit records, private tenancy and authorized replay require backend implementation. Follow the [roadmap](design/ROADMAP.md) for those milestones.
+The pilot has no published paid plans, customer endorsements or verified connector catalog. Add billing controls, proof or integrations only when backed by real offers and working destinations. Keep sample data clearly labeled. Keep the hosted demonstration isolated from project credentials and live receivers. Follow the [roadmap](design/ROADMAP.md) for those milestones.
 
 ### Shared control details
 

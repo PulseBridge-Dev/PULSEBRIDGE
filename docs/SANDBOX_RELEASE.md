@@ -2,6 +2,25 @@
 
 Run the dashboard, FastAPI and one asynchronous delivery worker from the same image. The public entry point `backend.hosted:app` exposes only the sandbox and health routes. The existing `backend.main:app` workspace stays separate.
 
+## Separate Vercel dashboard and Render API
+
+Use the **frontend** directory on Vercel with `npm run build:sandbox` and output directory `dist`. Include the shared `design/` files from the repository root. Set the following public build variables and rebuild the frontend after any changes.
+
+```dotenv
+VITE_API_BASE_URL=https://pulsebridge-backend-iw3p.onrender.com
+PULSEBRIDGE_PUBLIC_URL=https://pulsebridgefrontend.vercel.app
+```
+
+Set `PB_SANDBOX_FRONTEND_ORIGINS` on the Render service running `backend.hosted:app`. Keep the public production origin and append only the exact preview origins currently in use, separated by commas. Remove expired previews. This example uses a placeholder preview.
+
+```dotenv
+PB_SANDBOX_FRONTEND_ORIGINS=https://pulsebridgefrontend.vercel.app,https://preview.example
+```
+
+Replace the example preview or omit it. Redeploy the backend with the updated code and environment. A Vercel preview may require sign-in independently of CORS. The public URL is the production alias. Neither host receives the other host’s private settings automatically. Keep Atlas, sandbox and operator secrets only on the API service.
+
+Check `GET /api/readyz` with the dashboard Origin, then preflight `POST /api/sandbox/runs` with `content-type,x-pb-sandbox-session`. Expect the exact origin, no browser credentials and an exposed `X-PB-Sandbox-Session` on run creation. Confirm the same run returns after a reload. Same-origin deployments can leave both the API base and the CORS allowlist blank. The private workspace continues using `FRONTEND_URL` and `PULSEBRIDGE_API_TARGET` on loopback.
+
 ## Day 19 · Local rehearsal
 
 With Docker Desktop running, open PowerShell in the repository root. Run these commands once. The two keys are local to this rehearsal. Keep them separate from deployment secrets.
