@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 from pymongo.errors import PyMongoError
 
 from backend import db as mongo_db_module
-from backend.main import create_app
+from backend.tests.member_client import create_member_app as create_app
 from backend.seed import seed_demo_data
 
 

@@ -1,6 +1,6 @@
 from fastapi.testclient import TestClient
 
-from backend.main import create_app
+from backend.tests.member_client import create_member_app as create_app
 
 
 def test_evt_103_preview_and_queue_replay_succeeds() -> None:
