@@ -1,6 +1,15 @@
 export const SANDBOX_SESSION_KEY = 'pulsebridge.sandbox.session'
 export const SANDBOX_RUN_ID_KEY = 'pulsebridge.sandbox.run_id'
 
+export function browserStorage(): Storage | null {
+  try {
+    // Remove credentials left by earlier releases from persistent storage.
+    window.localStorage.removeItem(SANDBOX_SESSION_KEY)
+    window.localStorage.removeItem(SANDBOX_RUN_ID_KEY)
+  } catch { /* Storage may be disabled. */ }
+  try { return window.sessionStorage } catch { return null }
+}
+
 export interface StorageLike {
   getItem(key: string): string | null
   setItem(key: string, value: string): void

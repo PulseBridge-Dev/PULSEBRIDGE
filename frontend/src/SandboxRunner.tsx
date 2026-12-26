@@ -1,10 +1,11 @@
+import { Skeleton } from './Skeleton'
 import { useEffect, useState } from 'react'
-import { api, hosted } from './api'
+import { api, hosted, sandboxCookie } from './api'
 import type { EventSummary } from './events'
 import type { Incident } from './incidents'
 import { IncidentCards } from './IncidentCards'
 import { DeliveryTimeline } from './DeliveryTimeline'
-import { clearSandboxRunId, loadSandboxState, saveSandboxState } from './sandboxStorage'
+import { browserStorage, clearSandboxRunId, loadSandboxState, saveSandboxState } from './sandboxStorage'
 
 type ScenarioId = 'timeout_blocked' | 'confirmed_rejection'
 
@@ -35,19 +36,16 @@ const SCENARIO_OPTIONS: Array<{ id: ScenarioId; label: string; summary: string }
   },
 ]
 
-function browserStorage(): Storage | null {
-  try {
-    return typeof window !== 'undefined' ? window.localStorage : null
-  } catch {
-    return null
-  }
-}
+type RunAction = 'start' | 'reset' | 'replay' | 'reconcile'
 
 export function SandboxRunner() {
   const [scenarioId, setScenarioId] = useState<ScenarioId>('timeout_blocked')
   const [run, setRun] = useState<SandboxRun | null>(null)
   const [loading, setLoading] = useState(true)
-  const [busy, setBusy] = useState(false)
+  const [actionPending, setActionPending] = useState<RunAction | null>(null)
+  const busy = actionPending !== null
+  const draft = actionPending === 'start' || actionPending === 'reset'
+  const draftId = actionPending === 'reset' ? run?.scenario_id : scenarioId
   const [paused, setPaused] = useState(false)
   const [stale, setStale] = useState(false)
   const [notice, setNotice] = useState<string | null>(null)
@@ -59,13 +57,13 @@ export function SandboxRunner() {
     const { sessionToken, runId } = loadSandboxState(storage)
 
     async function restoreRun() {
-      if (!sessionToken || !runId) {
+      if ((!sandboxCookie && !sessionToken) || !runId) {
         setLoading(false)
         return
       }
       try {
         const response = await api(`/sandbox/runs/${encodeURIComponent(runId)}`, {
-          headers: { 'X-PB-Sandbox-Session': sessionToken },
+          headers: sessionToken ? { 'X-PB-Sandbox-Session': sessionToken } : {},
           signal: controller.signal,
         })
         if (controller.signal.aborted) return
@@ -111,9 +109,9 @@ export function SandboxRunner() {
         setPaused(status.paused)
         if (runId && pending) {
           const { sessionToken } = loadSandboxState(browserStorage())
-          if (!sessionToken) throw Error()
+          if (!sandboxCookie && !sessionToken) throw Error()
           const result = await api('/sandbox/runs/' + encodeURIComponent(runId), {
-            signal, headers: { 'X-PB-Sandbox-Session': sessionToken },
+            signal, headers: sessionToken ? { 'X-PB-Sandbox-Session': sessionToken } : {},
           })
           if (result.status === 404) {
             clearSandboxRunId(browserStorage())
@@ -149,9 +147,9 @@ export function SandboxRunner() {
     return () => clearTimeout(timer)
   }, [expires, runId])
 
-  async function updateRun(action: 'start' | 'reset' | 'replay' | 'reconcile') {
+  async function updateRun(action: RunAction) {
     if (disabled) return
-    setBusy(true)
+    setActionPending(action)
     setError(null)
     setNotice(null)
     const storage = browserStorage()
@@ -171,21 +169,24 @@ export function SandboxRunner() {
         setNotice('This run is no longer available. Start another scenario.')
         return
       }
+      if (response.status === 429 && response.headers.has('Retry-After'))
+        throw Error('Too many requests. Try again in ' + response.headers.get('Retry-After') + ' seconds.')
       if (response.status === 429) throw Error(start
         ? 'Run limit reached. Reset a run or wait for one to expire.'
         : 'Reset limit reached. Start another run when capacity is available.')
       if (response.status === 409) throw Error('No matching recovery is available. Reload to check the latest evidence.')
       if (!response.ok) throw Error('Sandbox unavailable. Please try again later.')
       const data: SandboxRun = await response.json()
-      const token = response.headers.get('X-PB-Sandbox-Session') ?? sessionToken
+      const token = sandboxCookie ? null : response.headers.get('X-PB-Sandbox-Session') ?? sessionToken
       saveSandboxState(storage, { sessionToken: token, runId: data.run_id })
-      if (location.hash !== '#sandbox') location.hash = 'sandbox'
+      if (location.hash.startsWith('#sandbox?')) location.hash = 'sandbox'
+      setScenarioId(data.scenario_id)
       setRun(data)
       if (start || action === 'reset') setNotice(start ? 'Scenario started.' : 'Scenario reset.')
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not update this run.')
     } finally {
-      setBusy(false)
+      setActionPending(null)
     }
   }
 
@@ -210,15 +211,25 @@ export function SandboxRunner() {
         <p>{SCENARIO_OPTIONS.find(o => o.id === scenarioId)?.summary}</p>
         <div className="scenario-actions">
           <button className="primary" disabled={disabled} onClick={() => updateRun('start')}>
-            {busy ? 'Working…' : 'Start run'}
+            {actionPending === 'start' ? 'Starting…' : 'Start run'}
           </button>
           {run && <button className="cta" disabled={disabled} onClick={() => updateRun('reset')}>Reset run</button>}
           {notice && <small role="status">{notice}</small>}
         </div>
         {error && <p role="alert">{error}</p>}
-        {loading && <p role="status">Restoring sandbox session…</p>}
       </div>
-      {run && (
+      {loading && <Skeleton compact label="Restoring sandbox session" />}
+      {!loading && !run && !draft && !error && <div className="card pb-empty">
+        <h2>Delivery timeline</h2>
+        <p>Choose a scenario and start a run to compare the three receivers’ responses.</p>
+      </div>}
+      {draft && <section className="card pb-draft" role="status">
+        <h2>{SCENARIO_OPTIONS.find(option => option.id === draftId)?.label}</h2>
+        <p>{actionPending === 'reset' ? 'Resetting the run…' : 'Starting a new run…'}</p>
+        <ul>{['Orders', 'Team chat', 'CRM'].map(name =>
+          <li key={name}>{name}<span>Pending</span></li>)}</ul>
+      </section>}
+      {run && !draft && (
         <section key={run.run_id + '/' + run.reset_count} aria-labelledby="active-run">
           <header className="run-heading">
             <h2 id="active-run">{run.event.event_type}</h2>
@@ -227,7 +238,9 @@ export function SandboxRunner() {
           <a className="run-overview" href="#overview?scope=sandbox">View run metrics →</a>
           <IncidentCards confirmed={run.receipt_confirmed} groups={run.incidents} run={run.run_id} />
           {hosted && <div className="recovery-action" role="status">
-            {pending ? <p>{paused ? 'Delivery queued until the sandbox resumes.' : 'Processing delivery attempts…'}</p>
+            {actionPending === 'replay' ? <p>Requesting a CRM replay…</p>
+              : actionPending === 'reconcile' ? <p>Checking the CRM receipt…</p>
+              : pending ? <p>{paused ? 'Delivery queued until the sandbox resumes.' : 'Processing delivery attempts…'}</p>
               : run.receipt_confirmed ? <p><strong>Receipt confirmed.</strong> No replay is needed.</p>
               : crm?.status === 'outcome_unknown' ? <>
                 <p>CRM may have saved this change. Check the operation key before sending anything again.</p>

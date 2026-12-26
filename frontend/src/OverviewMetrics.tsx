@@ -1,10 +1,11 @@
+import { Skeleton } from './Skeleton'
 import { useEffect, useState } from 'react'
-import { api, hosted } from './api'
+import { api, hosted, sandboxCookie } from './api'
 import { deliveryStatusLabels, type DeliveryStatus, type EventSummary } from './events'
 import { age, eventLink, summarizeCounts, type Metrics } from './metrics'
 import { type Incident, timelineLink } from './incidents'
 import { IncidentCards, ProjectIncidents } from './IncidentCards'
-import { loadSandboxState } from './sandboxStorage'
+import { browserStorage, loadSandboxState } from './sandboxStorage'
 import './overview.css'
 
 type Run = { receipt_confirmed?: boolean; run_id: string; event: EventSummary; metrics: Metrics; incidents: Incident[] }
@@ -15,10 +16,10 @@ const workerLabels = { unknown: 'No heartbeat', running: 'Running', stale: 'Hear
 
 async function loadSnapshot(sandbox: boolean, range: string, signal: AbortSignal, fresh: boolean): Promise<Snapshot | null> {
   if (sandbox) {
-    const { sessionToken, runId } = loadSandboxState(window.localStorage)
-    if (!sessionToken || !runId) return null
+    const { sessionToken, runId } = loadSandboxState(browserStorage())
+    if ((!sandboxCookie && !sessionToken) || !runId) return null
     const response = await api('/sandbox/runs/' + encodeURIComponent(runId), {
-      headers: { 'X-PB-Sandbox-Session': sessionToken }, signal,
+      headers: sessionToken ? { 'X-PB-Sandbox-Session': sessionToken } : {}, signal,
     })
     if (response.status === 404) return null
     if (!response.ok) throw Error()
@@ -157,8 +158,9 @@ export function OverviewMetrics({ sandbox, range, onRefresh }: {
         {snapshot && <time dateTime={snapshot.data.refreshed_at}>Updated {new Date(snapshot.data.refreshed_at).toISOString().slice(11, 19)} UTC</time>}
       </div>
       {state === 'stale' && <p role="alert">Couldn’t refresh metrics. {snapshot ? 'Showing the last successful update.' : 'Check the connection and try again.'}</p>}
-      {snapshot ? <DeliveryReport {...snapshot} /> : state === 'ready' && (
-        <p className="card empty-report">{sandbox
+      {snapshot ? <DeliveryReport {...snapshot} /> : state === 'loading'
+        ? <Skeleton label="Loading delivery metrics" /> : state === 'ready' && (
+        <p className="card pb-empty" role="status">{sandbox
           ? <>No active run in this browser. <a href="#sandbox">Start a scenario →</a></>
           : <>No project configured. <a href="#sources">Connect a source →</a></>}</p>
       )}

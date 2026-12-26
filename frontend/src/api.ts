@@ -2,6 +2,7 @@ export const hosted = import.meta.env.MODE === 'sandbox'
 
 // Development uses the Vite proxy. Only the public build can target a remote sandbox.
 const apiOrigin = hosted && import.meta.env.PROD ? import.meta.env.VITE_API_BASE_URL : ''
+export const sandboxCookie = location.protocol === 'https:' && (!apiOrigin || apiOrigin === location.origin)
 
 type TokenSource = () => Promise<string | null>
 let session: TokenSource | undefined
@@ -13,6 +14,11 @@ export function bindSession(source: TokenSource) {
 
 export async function api(path: string, options: RequestInit = {}) {
   const headers = new Headers(options.headers)
+  const useCookie = sandboxCookie && path.startsWith('/sandbox/runs')
+  if (useCookie) {
+    headers.delete('X-PB-Sandbox-Session')
+    headers.set('X-PB-Sandbox-Mode', 'cookie')
+  }
   const source = !hosted && path.startsWith('/v1/') ? session : undefined
   if (source) {
     const token = await source()
@@ -21,8 +27,11 @@ export async function api(path: string, options: RequestInit = {}) {
   }
   const result = await fetch((apiOrigin || '') + '/api' + path, {
     cache: 'no-store',
-    signal: AbortSignal.timeout(15000),
     ...options,
+    signal: options.signal
+      ? AbortSignal.any([options.signal, AbortSignal.timeout(15000)])
+      : AbortSignal.timeout(15000),
+    credentials: useCookie ? 'same-origin' : 'omit',
     headers,
     redirect: 'error',
   })

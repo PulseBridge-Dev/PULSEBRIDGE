@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import { clearSandboxRunId, loadSandboxState, saveSandboxState } from './sandboxStorage.ts'
+import { browserStorage, clearSandboxRunId, loadSandboxState, saveSandboxState } from './sandboxStorage.ts'
 
 function memoryStorage() {
   const map = new Map()
@@ -17,6 +17,20 @@ function memoryStorage() {
     },
   }
 }
+
+test('opening a sandbox removes legacy credentials and keeps cookie mode token-free', () => {
+  const localStorage = memoryStorage()
+  const sessionStorage = memoryStorage()
+  saveSandboxState(localStorage, { sessionToken: 'legacy', runId: 'old' })
+  globalThis.window = { localStorage, sessionStorage }
+  try {
+    saveSandboxState(browserStorage(), { sessionToken: null, runId: 'current' })
+    assert.deepEqual(loadSandboxState(localStorage), { sessionToken: null, runId: null })
+    assert.deepEqual(loadSandboxState(sessionStorage), { sessionToken: null, runId: 'current' })
+  } finally {
+    delete globalThis.window
+  }
+})
 
 test('sandbox storage persists session scope and run id and isolates separate sessions', () => {
   const storageA = memoryStorage()
